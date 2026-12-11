@@ -432,7 +432,8 @@
     ui.ovDevicesCount.textContent = `${state.devices.length} device${state.devices.length === 1 ? "" : "s"} seen`;
 
     ui.footVersion.textContent = `NetDash ${snapshot.version || ""}`.trim();
-    ui.footPlatform.textContent = `${snapshot.platform === "windows" ? "Windows" : "Linux"} · localhost only`;
+    const platformName = { windows: "Windows", macos: "macOS" }[snapshot.platform] || "Linux";
+    ui.footPlatform.textContent = `${platformName} · localhost only`;
 
     renderDns(dns);
     renderRouter(router);

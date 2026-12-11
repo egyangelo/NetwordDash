@@ -1,4 +1,4 @@
-"""Read-only network information for Linux and Windows."""
+"""Read-only network information for Linux, macOS and Windows."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .sysutil import IS_WINDOWS, have, run
+from .sysutil import IS_MACOS, IS_WINDOWS, have, run
 
 
 def _clean(value: str | None) -> str:
@@ -165,6 +165,211 @@ def _linux_counters(dev: str) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
+# macOS
+# --------------------------------------------------------------------------- #
+
+def _mac_default_route() -> tuple[str, str]:
+    """Return (device, gateway) for the default IPv4 route."""
+    r = run(["route", "-n", "get", "default"])
+    dev = gateway = ""
+    for line in (r.out or "").splitlines():
+        key, _, value = line.strip().partition(":")
+        if key == "interface":
+            dev = value.strip()
+        elif key == "gateway":
+            gateway = value.strip()
+    if gateway and not re.match(r"^\d{1,3}(\.\d{1,3}){3}$", gateway):
+        gateway = ""  # a link-level gateway (e.g. a VPN tunnel) is not a host
+    return dev, gateway
+
+
+def mac_service_for(dev: str) -> str:
+    """Map a BSD device (en0) to its network service name ("Wi-Fi")."""
+    r = run(["networksetup", "-listnetworkserviceorder"])
+    service = ""
+    for line in (r.out or "").splitlines():
+        head = re.match(r"^\((?:\d+|\*)\)\s+(.+)$", line.strip())
+        if head:
+            service = head.group(1).strip()
+            continue
+        port = re.search(r"Device:\s*([^)\s]+)\)", line)
+        if port and port.group(1) == dev and service:
+            return service
+    return ""
+
+
+def _mac_link(dev: str) -> dict[str, Any]:
+    info: dict[str, Any] = {}
+    r = run(["ifconfig", dev])
+    if not r.ok:
+        return info
+    text = r.out
+    m = re.search(r"\bmtu (\d+)", text)
+    if m:
+        info["mtu"] = int(m.group(1))
+    m = re.search(r"^\s*ether ([0-9a-fA-F:]{17})", text, re.MULTILINE)
+    if m:
+        info["mac"] = m.group(1).lower()
+    m = re.search(r"^\s*inet (\d{1,3}(?:\.\d{1,3}){3}) netmask (0x[0-9a-fA-F]{8})", text, re.MULTILINE)
+    if m:
+        info["ip"] = m.group(1)
+        info["prefix"] = bin(int(m.group(2), 16)).count("1")
+    m = re.search(r"^\s*status: (\S+)", text, re.MULTILINE)
+    if m:
+        info["state"] = "UP" if m.group(1) == "active" else m.group(1).upper()
+    m = re.search(r"media:.*?\((\d+)(G?)base", text)
+    if m:
+        info["link_speed_mbps"] = int(m.group(1)) * (1000 if m.group(2) else 1)
+    return info
+
+
+_MAC_SECURITY = {
+    "none": "Open",
+    "wep": "WEP",
+    "wpa_personal": "WPA",
+    "wpa_personal_mixed": "WPA/WPA2",
+    "wpa2_personal": "WPA2",
+    "wpa2_wpa3_personal": "WPA2/WPA3",
+    "wpa3_personal": "WPA3",
+    "wpa_enterprise": "WPA Enterprise",
+    "wpa_enterprise_mixed": "WPA/WPA2 Enterprise",
+    "wpa2_enterprise": "WPA2 Enterprise",
+    "wpa3_enterprise": "WPA3 Enterprise",
+}
+
+
+def _mac_ssid(value: str) -> str:
+    # macOS 14.4+ redacts the SSID unless the calling app has Location access.
+    value = _clean(value)
+    return "" if not value or value.lower() == "<redacted>" else value
+
+
+_MAC_WIFI_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_MAC_WIFI_TTL = 20.0
+
+
+def _mac_wifi(dev: str) -> dict[str, Any]:
+    # system_profiler takes 1-4 s, far longer than every other probe, so its
+    # result is kept longer than the snapshot TTL.
+    cached = _MAC_WIFI_CACHE.get(dev)
+    if cached and time.time() - cached[0] < _MAC_WIFI_TTL:
+        return dict(cached[1])
+    out = _mac_wifi_probe(dev)
+    _MAC_WIFI_CACHE[dev] = (time.time(), out)
+    return dict(out)
+
+
+def _mac_wifi_probe(dev: str) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    r = run(["system_profiler", "SPAirPortDataType", "-json"], timeout=15)
+    if not r.ok:
+        return out
+    try:
+        data = json.loads(r.out or "{}")
+    except json.JSONDecodeError:
+        return out
+    current: dict[str, Any] | None = None
+    for block in data.get("SPAirPortDataType") or []:
+        for iface in block.get("spairport_airport_interfaces") or []:
+            if iface.get("_name") == dev:
+                current = iface.get("spairport_current_network_information")
+    if not current:
+        return out
+    ssid = _mac_ssid(current.get("_name", ""))
+    if not ssid:
+        r = run(["networksetup", "-getairportnetwork", dev])
+        m = re.search(r"Current Wi-Fi Network:\s*(.+)", r.out or "")
+        if m:
+            ssid = _mac_ssid(m.group(1))
+    if ssid:
+        out["ssid"] = ssid
+    m = re.match(r"\s*(-?\d+)\s*dBm", str(current.get("spairport_signal_noise", "")))
+    if m:
+        out["signal_dbm"] = int(m.group(1))
+    try:
+        out["link_mbps"] = float(current.get("spairport_network_rate"))
+    except (TypeError, ValueError):
+        pass
+    m = re.match(r"\s*(\d+)\s*(?:\((\d+)GHz)?", str(current.get("spairport_network_channel", "")))
+    if m:
+        channel = int(m.group(1))
+        out["channel"] = channel
+        band = m.group(2)
+        if band == "6":
+            out["frequency_mhz"] = 5950 + channel * 5
+        else:
+            frequency = _channel_to_mhz(channel)
+            if frequency:
+                out["frequency_mhz"] = frequency
+    mode = str(current.get("spairport_security_mode", "")).replace("spairport_security_mode_", "")
+    if mode:
+        out["security"] = _MAC_SECURITY.get(mode, mode.replace("_", " ").upper())
+    if current.get("spairport_network_phymode"):
+        out["radio_type"] = current["spairport_network_phymode"]
+    return out
+
+
+def mac_manual_dns(service: str) -> list[str] | None:
+    """Manually configured DNS servers for a service, or None when automatic."""
+    r = run(["networksetup", "-getdnsservers", service])
+    if not r.ok or "aren't any" in r.out.lower():
+        return None
+    servers = [line.strip() for line in r.out.splitlines()
+               if re.match(r"^[0-9a-fA-F:.]+$", line.strip())]
+    return servers or None
+
+
+def _mac_resolver_dns(dev: str) -> list[str]:
+    """Nameservers of the primary resolver, preferring the one bound to dev."""
+    r = run(["scutil", "--dns"])
+    text = (r.out or "").split("DNS configuration (for scoped queries)")[0]
+    first: list[str] = []
+    for block in re.split(r"\nresolver #\d+", text)[1:]:
+        if "domain   :" in block:
+            continue  # per-domain resolvers (mdns, VPN split DNS)
+        servers = re.findall(r"nameserver\[\d+\]\s*:\s*(\S+)", block)
+        if not servers:
+            continue
+        if re.search(rf"if_index\s*:\s*\d+\s*\({re.escape(dev)}\)", block):
+            return servers
+        first = first or servers
+    return first
+
+
+def _mac_connection(dev: str) -> dict[str, Any]:
+    out: dict[str, Any] = {"dns": []}
+    service = mac_service_for(dev)
+    if service:
+        out["connection"] = service
+        manual = mac_manual_dns(service)
+        out["auto_dns"] = manual is None
+        if manual:
+            out["dns"] = manual
+            return out
+    out["dns"] = _mac_resolver_dns(dev)
+    return out
+
+
+def _mac_counters(dev: str) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    r = run(["netstat", "-ibn", "-I", dev])
+    lines = (r.out or "").splitlines()
+    if not lines:
+        return out
+    header = lines[0].split()
+    for line in lines[1:]:
+        parts = line.split()
+        if len(parts) == len(header) and parts[2].startswith("<Link#"):
+            try:
+                out["rx_bytes"] = int(parts[header.index("Ibytes")])
+                out["tx_bytes"] = int(parts[header.index("Obytes")])
+            except (ValueError, IndexError):
+                pass
+            break
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # Windows
 # --------------------------------------------------------------------------- #
 
@@ -311,6 +516,14 @@ class NetworkInfo:
     def _collect(self) -> dict[str, Any]:
         if IS_WINDOWS:
             data = _windows_info()
+        elif IS_MACOS:
+            dev, gateway = _mac_default_route()
+            data = {"interface": dev, "gateway": gateway}
+            if dev:
+                data.update(_mac_link(dev))
+                data.update(_mac_wifi(dev))
+                data.update(_mac_connection(dev))
+                data.update(_mac_counters(dev))
         else:
             dev, gateway = _linux_default_route()
             data = {"interface": dev, "gateway": gateway}
@@ -320,7 +533,7 @@ class NetworkInfo:
                 data.update(_linux_connection(dev))
                 data.update(_linux_counters(dev))
         data.setdefault("dns", [])
-        data["platform"] = "windows" if IS_WINDOWS else "linux"
+        data["platform"] = "windows" if IS_WINDOWS else "macos" if IS_MACOS else "linux"
         data["hostname"] = _hostname()
         return data
 
@@ -328,6 +541,11 @@ class NetworkInfo:
 def _hostname() -> str:
     import socket
 
+    if IS_MACOS:
+        # gethostname() on macOS often returns the DHCP-assigned name or an IP.
+        r = run(["scutil", "--get", "ComputerName"])
+        if r.ok and r.out.strip():
+            return r.out.strip()
     try:
         return socket.gethostname()
     except OSError:
@@ -337,4 +555,6 @@ def _hostname() -> str:
 def default_gateway() -> str:
     if IS_WINDOWS:
         return _windows_info().get("gateway", "")
+    if IS_MACOS:
+        return _mac_default_route()[1]
     return _linux_default_route()[1]

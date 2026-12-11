@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
-from .sysutil import IS_WINDOWS, run
+from .sysutil import IS_MACOS, IS_WINDOWS, run
 
 _OUI: dict[str, str] | None = None
 _OUI_LOCK = threading.Lock()
@@ -151,6 +151,9 @@ def device_type(vendor: str, mac: str, name: str = "") -> str:
 def _ping(ip: str, timeout_ms: int) -> bool:
     if IS_WINDOWS:
         cmd = ["ping", "-n", "1", "-w", str(timeout_ms), ip]
+    elif IS_MACOS:
+        # BSD ping: -W is the reply wait in milliseconds (Linux uses seconds).
+        cmd = ["ping", "-c", "1", "-W", str(timeout_ms), ip]
     else:
         cmd = ["ping", "-c", "1", "-W", str(max(1, round(timeout_ms / 1000))), ip]
     return run(cmd, timeout=max(2.0, timeout_ms / 1000 + 1.5)).ok
@@ -172,6 +175,9 @@ def _arp_table() -> dict[str, dict[str, str]]:
                 }
         return table
 
+    if IS_MACOS:
+        return _mac_arp_table()
+
     r = run(["ip", "neigh", "show"], timeout=8)
     for line in (r.out or "").splitlines():
         match = re.match(
@@ -189,6 +195,27 @@ def _arp_table() -> dict[str, dict[str, str]]:
             match = re.search(r"\((\d{1,3}(?:\.\d{1,3}){3})\) at ([0-9a-fA-F:]{17})", line)
             if match:
                 table[match.group(1)] = {"mac": match.group(2).lower(), "state": "reachable"}
+    return table
+
+
+def _mac_arp_table() -> dict[str, dict[str, str]]:
+    """Parse BSD `arp -an`, which drops leading zeros (`1:0:5e:0:0:fb`)."""
+    table: dict[str, dict[str, str]] = {}
+    r = run(["arp", "-an"], timeout=8)
+    for line in (r.out or "").splitlines():
+        match = re.search(
+            r"\((\d{1,3}(?:\.\d{1,3}){3})\) at ((?:[0-9a-fA-F]{1,2}:){5}[0-9a-fA-F]{1,2})", line
+        )
+        if not match:
+            continue  # "(incomplete)" entries have no MAC
+        mac = ":".join(part.zfill(2) for part in match.group(2).lower().split(":"))
+        first = int(mac[:2], 16)
+        if mac == "ff:ff:ff:ff:ff:ff" or first & 0x01:
+            continue  # broadcast and multicast groups are not devices
+        table[match.group(1)] = {
+            "mac": mac,
+            "state": "permanent" if " permanent" in line else "reachable",
+        }
     return table
 
 

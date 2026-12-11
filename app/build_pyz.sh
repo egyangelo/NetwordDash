@@ -20,4 +20,4 @@ trap - EXIT
 
 ls -lh netdash.pyz
 echo "Run with:  python3 app/netdash.pyz   (from the repository root)"
-echo "       or: ./netdash.pyz   (from the app/ folder, Linux, after chmod +x)"
+echo "       or: ./netdash.pyz   (from the app/ folder, Linux/macOS, after chmod +x)"

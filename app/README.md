@@ -1,6 +1,6 @@
 # NetDash
 
-A small, local network dashboard for Linux and Windows. It shows your current
+A small, local network dashboard for Linux, macOS and Windows. It shows your current
 connection, lists the devices on your LAN, and switches your system DNS with one
 click.
 
@@ -17,12 +17,15 @@ Run the launcher in the repository root:
 # Linux
 ./linux-run.sh
 
+# macOS (or double-click it in Finder)
+./mac-run.command
+
 # Windows
 windows-run.bat
 ```
 
 The dashboard opens at <http://127.0.0.1:8765/>. The server binds to localhost
-only. Both launchers pass their arguments through, so:
+only. All launchers pass their arguments through, so:
 
 ```bash
 ./linux-run.sh --port 9000     # use another port
@@ -148,13 +151,16 @@ moving link particles.
 | Cloudflare Malware | 1.1.1.2, 1.0.0.2 |
 | Cloudflare Family | 1.1.1.3, 1.0.0.3 |
 
-The app applies DNS through NetworkManager (`nmcli`) on Linux and `netsh` on
-Windows. The connection is re-applied, so expect a one-second blip.
+The app applies DNS through NetworkManager (`nmcli`) on Linux, `networksetup` on
+macOS and `netsh` on Windows. The connection is re-applied, so expect a one-second blip.
 
 Changing DNS needs administrator rights:
 
 - **Linux:** start the app with `sudo ./linux-run.sh`, or let your desktop's
   PolicyKit prompt appear (works on most Mint/Ubuntu setups).
+- **macOS:** administrator accounts can switch DNS directly. Other accounts
+  get the macOS administrator prompt; you can also start the app with
+  `sudo ./mac-run.command`.
 - **Windows:** run the terminal as Administrator.
 
 The current DNS servers are read back after the change, so the UI only reports
@@ -233,6 +239,14 @@ does not do that.
 **Linux** uses `ip`, `ping`, `nmcli` and (optionally) `resolvectl`. These are
 present on Linux Mint, Ubuntu and most desktop distributions.
 
+**macOS** uses `route`, `ifconfig`, `netstat`, `arp`, `ping`, `scutil`,
+`system_profiler` and `networksetup`, all part of the base system. Recent macOS
+versions hide the Wi-Fi network name from apps without Location Services
+access; the dashboard then shows the service name ("Wi-Fi") instead of the
+SSID, while signal, channel, rate and security are still shown. If macOS asks
+whether Terminal or Python may find devices on your local network, allow it,
+or the device list may stay empty.
+
 **Windows** uses `ipconfig`, `arp -a`, `ping`, `netsh` and PowerShell for
 per-interface counters. Run as Administrator for DNS changes. Windows Firewall
 may prompt the first time Python listens on a port; NetDash only binds to
@@ -242,13 +256,14 @@ loopback, so you can deny the public-network prompt.
 
 ```
 linux-run.sh               Linux launcher
+mac-run.command            macOS launcher
 windows-run.bat            Windows launcher
 app/
   app.py                   entry point
   netdash/
     api.py                 application state + JSON API
     server.py              local HTTP server, token auth, static files
-    netinfo.py             connection details (Linux + Windows)
+    netinfo.py             connection details (Linux, macOS, Windows)
     scanner.py             ping sweep, ARP table, vendor lookup
     dnsman.py              DNS profiles and apply/verify
     router/
@@ -263,7 +278,8 @@ app/
 ## Troubleshooting
 
 **"Could not change DNS" / permission error** — run the app as root
-(`sudo ./linux-run.sh`) or as Administrator on Windows.
+(`sudo ./linux-run.sh`), approve the macOS password prompt, or run as
+Administrator on Windows.
 
 **No devices appear** — some networks isolate clients (AP isolation). The scan
 can only see hosts that answer ping or appear in the ARP table.
