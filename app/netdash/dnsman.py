@@ -6,38 +6,45 @@ import shlex
 from typing import Any
 
 from .netinfo import NetworkInfo, mac_service_for
-from .sysutil import IS_MACOS, IS_WINDOWS, have, is_admin, run
+from .sysutil import IS_ANDROID, IS_MACOS, IS_WINDOWS, have, is_admin, run
 
 PROFILES: dict[str, dict[str, Any]] = {
     "none": {
         "label": "Automatic",
         "hint": "Use the DNS servers handed out by your router (DHCP)",
         "servers": [],
+        "private_dns": "",
     },
     "google": {
         "label": "Google",
         "hint": "8.8.8.8 - fast, no filtering",
         "servers": ["8.8.8.8", "8.8.4.4"],
+        # DNS-over-TLS hostname for Android's Private DNS setting.
+        "private_dns": "dns.google",
     },
     "familyshield": {
         "label": "FamilyShield",
         "hint": "OpenDNS FamilyShield - blocks adult content",
         "servers": ["208.67.222.123", "208.67.220.123"],
+        "private_dns": "familyshield.opendns.com",
     },
     "adguard": {
         "label": "AdGuard",
         "hint": "AdGuard DNS - blocks ads and trackers",
         "servers": ["94.140.14.14", "94.140.15.15"],
+        "private_dns": "dns.adguard-dns.com",
     },
     "cloudflare-malware": {
         "label": "Cloudflare Malware",
         "hint": "1.1.1.2 - blocks malware and phishing",
         "servers": ["1.1.1.2", "1.0.0.2"],
+        "private_dns": "security.cloudflare-dns.com",
     },
     "cloudflare-family": {
         "label": "Cloudflare Family",
         "hint": "1.1.1.3 - blocks malware and adult content",
         "servers": ["1.1.1.3", "1.0.0.3"],
+        "private_dns": "family.cloudflare-dns.com",
     },
 }
 
@@ -180,6 +187,23 @@ def _mac_apply(iface: str, servers: list[str]) -> dict[str, Any]:
     return {"ok": True}
 
 
+ANDROID_NOTE = (
+    "Android does not let apps read or change the system DNS. "
+    "Set it in Settings > Network & internet > Private DNS, "
+    "using the hostname shown on a profile."
+)
+
+
+def _android_hint(profile: dict[str, Any]) -> str:
+    host = profile.get("private_dns")
+    if not host:
+        return "Open Settings > Network & internet > Private DNS and choose Automatic."
+    return (
+        "Open Settings > Network & internet > Private DNS, choose "
+        f"\"Private DNS provider hostname\" and enter {host}."
+    )
+
+
 class DnsManager:
     def __init__(self, netinfo: NetworkInfo):
         self.netinfo = netinfo
@@ -188,8 +212,19 @@ class DnsManager:
         snap = self.netinfo.snapshot()
         iface = iface or snap.get("interface", "")
         servers = list(snap.get("dns") or [])
+        if IS_ANDROID:
+            return {
+                "servers": [],
+                "profile": "unknown",
+                "profiles": PROFILES,
+                "interface": iface,
+                "admin": False,
+                "supported": False,
+                "note": ANDROID_NOTE,
+            }
         active = detect_profile(snap)
         return {
+            "supported": True,
             "servers": servers,
             "profile": active,
             "profiles": PROFILES,
@@ -202,6 +237,13 @@ class DnsManager:
         if not profile:
             return {"ok": False, "error": f"Unknown DNS profile: {profile_key}"}
 
+        if IS_ANDROID:
+            return {
+                "ok": False,
+                "error": "Android apps cannot change the system DNS.",
+                "hint": _android_hint(profile),
+                "profile": profile_key,
+            }
         snap = self.netinfo.snapshot(force=True)
         iface = snap.get("interface", "")
         if IS_WINDOWS:

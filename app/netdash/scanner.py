@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
-from .sysutil import IS_MACOS, IS_WINDOWS, run
+from .sysutil import IS_ANDROID, IS_MACOS, IS_WINDOWS, ip_cmd, run
 
 _OUI: dict[str, str] | None = None
 _OUI_LOCK = threading.Lock()
@@ -177,6 +177,8 @@ def _arp_table() -> dict[str, dict[str, str]]:
 
     if IS_MACOS:
         return _mac_arp_table()
+    if IS_ANDROID:
+        return _android_arp_table()
 
     r = run(["ip", "neigh", "show"], timeout=8)
     for line in (r.out or "").splitlines():
@@ -195,6 +197,30 @@ def _arp_table() -> dict[str, dict[str, str]]:
             match = re.search(r"\((\d{1,3}(?:\.\d{1,3}){3})\) at ([0-9a-fA-F:]{17})", line)
             if match:
                 table[match.group(1)] = {"mac": match.group(2).lower(), "state": "reachable"}
+    return table
+
+
+def _android_arp_table() -> dict[str, dict[str, str]]:
+    """Readable before Android 10; afterwards both sources are denied and the
+    scan falls back to ping replies alone."""
+    table: dict[str, dict[str, str]] = {}
+    r = run([ip_cmd(), "neigh", "show"], timeout=8)
+    for line in (r.out or "").splitlines():
+        match = re.match(
+            r"^(\d{1,3}(?:\.\d{1,3}){3})\s+dev\s+\S+\s+lladdr\s+([0-9a-fA-F:]{17})\s+(\S+)", line
+        )
+        if match:
+            table[match.group(1)] = {"mac": match.group(2).lower(), "state": match.group(3).lower()}
+    if table:
+        return table
+    try:
+        lines = Path("/proc/net/arp").read_text().splitlines()[1:]
+    except OSError:
+        return table
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 4 and parts[3] != "00:00:00:00:00:00":
+            table[parts[0]] = {"mac": parts[3].lower(), "state": "reachable"}
     return table
 
 
@@ -282,6 +308,8 @@ class DeviceScanner:
         self, ip: str, prefix: int | None, gateway: str, self_mac: str = ""
     ) -> list[dict[str, Any]]:
         net, hosts = _subnet_hosts(ip, prefix)
+        if IS_ANDROID and not gateway:
+            hosts = []  # mobile data / VPN: never sweep a carrier subnet
         before = _arp_table()
         # A ping sweep leaves FAILED neighbour entries behind; ignore them.
         before = {k: v for k, v in before.items() if v.get("mac") and v.get("state") != "failed"}
@@ -298,6 +326,10 @@ class DeviceScanner:
         arp = {k: v for k, v in arp.items() if v.get("mac") and v.get("state") != "failed"}
         if self_mac and ip:
             arp.setdefault(ip, {"mac": self_mac, "state": "reachable"})
+        if IS_ANDROID:
+            # No neighbour table on Android 10+: a ping reply is all we get.
+            for host in alive:
+                arp.setdefault(host, {"mac": "", "state": "reachable"})
         now = time.time()
 
         # Names: reverse DNS is best-effort and bounded by the worker timeout.
@@ -335,7 +367,7 @@ class DeviceScanner:
                     "vendor": vendor,
                     "type": (
                         "router" if host == gateway
-                        else (device_type(vendor, mac, name) if mac else "other")
+                        else (device_type(vendor, mac, name) if mac else _type_from_name(name) or "other")
                     ),
                     "online": responded or entry.get("state") in ("reachable", "delay", "probe"),
                     "responded": responded,

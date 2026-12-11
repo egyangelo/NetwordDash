@@ -95,12 +95,19 @@ class App:
             return devices
 
         by_mac = {d["mac"]: d for d in devices if d.get("mac")}
+        # Android scans find IPs only; the router knows their MACs.
+        by_ip_no_mac = {d["ip"]: d for d in devices if not d.get("mac") and d.get("ip")}
         merged = list(devices)
         for item in remote:
             mac = item.get("mac")
             if not mac:
                 continue
             existing = by_mac.get(mac)
+            if not existing and item.get("ip") in by_ip_no_mac:
+                existing = by_ip_no_mac.pop(item["ip"])
+                existing["mac"] = mac
+                existing["vendor"] = existing.get("vendor") or vendor_for(mac)
+                by_mac[mac] = existing
             if existing:
                 if not existing.get("name") and item.get("name"):
                     existing["name"] = item["name"]
@@ -164,6 +171,7 @@ class App:
                 "prefix": snap.get("prefix"),
                 "mac": snap.get("mac", ""),
                 "gateway": snap.get("gateway", ""),
+                "gateway_guessed": bool(snap.get("gateway_guessed")),
                 "link_mbps": snap.get("link_mbps"),
                 "frequency_mhz": snap.get("frequency_mhz"),
                 "rx_bytes": snap.get("rx_bytes"),

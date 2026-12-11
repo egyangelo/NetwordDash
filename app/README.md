@@ -1,6 +1,6 @@
 # NetDash
 
-A small, local network dashboard for Linux, macOS and Windows. It shows your current
+A small, local network dashboard for Linux, macOS, Windows and Android (via Termux). It shows your current
 connection, lists the devices on your LAN, and switches your system DNS with one
 click.
 
@@ -19,6 +19,9 @@ Run the launcher in the repository root:
 
 # macOS (or double-click it in Finder)
 ./mac-run.command
+
+# Android, inside Termux (see Platform notes)
+bash android-run.sh
 
 # Windows
 windows-run.bat
@@ -247,6 +250,29 @@ SSID, while signal, channel, rate and security are still shown. If macOS asks
 whether Terminal or Python may find devices on your local network, allow it,
 or the device list may stay empty.
 
+**Android** runs inside [Termux](https://termux.dev) without root:
+
+```bash
+pkg install python iproute2 git
+git clone https://github.com/egyangelo/NetwordDash && cd NetwordDash
+bash android-run.sh
+```
+
+The dashboard opens in the phone's browser. Installing the optional
+[Termux:API](https://wiki.termux.com/wiki/Termux:API) app plus `pkg install
+termux-api` adds the Wi-Fi name, signal, link rate and band. Android limits what
+an unrooted app can see, so on Android 10 and later:
+
+- devices are found by ping only. Other devices' MAC addresses, and therefore
+  vendors, labels and type overrides, are unavailable unless you connect the
+  router, whose client list supplies the MACs;
+- DNS is read-only. Each DNS profile shows the hostname to enter under
+  **Settings → Network & internet → Private DNS** instead;
+- on mobile data there is no LAN to scan, so only this phone is listed.
+
+If only the phone is listed while on Wi-Fi, install `iproute2` (or Termux:API)
+so NetDash can find the gateway, and check that no VPN is active.
+
 **Windows** uses `ipconfig`, `arp -a`, `ping`, `netsh` and PowerShell for
 per-interface counters. Run as Administrator for DNS changes. Windows Firewall
 may prompt the first time Python listens on a port; NetDash only binds to
@@ -257,13 +283,14 @@ loopback, so you can deny the public-network prompt.
 ```
 linux-run.sh               Linux launcher
 mac-run.command            macOS launcher
+android-run.sh             Android (Termux) launcher
 windows-run.bat            Windows launcher
 app/
   app.py                   entry point
   netdash/
     api.py                 application state + JSON API
     server.py              local HTTP server, token auth, static files
-    netinfo.py             connection details (Linux, macOS, Windows)
+    netinfo.py             connection details (Linux, macOS, Windows, Android)
     scanner.py             ping sweep, ARP table, vendor lookup
     dnsman.py              DNS profiles and apply/verify
     router/

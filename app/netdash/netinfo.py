@@ -1,14 +1,16 @@
-"""Read-only network information for Linux, macOS and Windows."""
+"""Read-only network information for Linux, macOS, Windows and Android (Termux)."""
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
+import socket
 import time
 from pathlib import Path
 from typing import Any
 
-from .sysutil import IS_MACOS, IS_WINDOWS, have, run
+from .sysutil import IS_ANDROID, IS_MACOS, IS_WINDOWS, have, ip_cmd, run
 
 
 def _clean(value: str | None) -> str:
@@ -370,6 +372,157 @@ def _mac_counters(dev: str) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
+# Android (Termux, no root)
+# --------------------------------------------------------------------------- #
+# Android uses policy routing, so the main table has no default route; Android
+# 10+ hides every MAC address (ours reads as 02:00:00:00:00:00) and the
+# neighbour table; apps that target newer SDKs cannot open netlink at all.
+
+_MASKED_MAC = "02:00:00:00:00:00"
+_IPV4 = r"\d{1,3}(?:\.\d{1,3}){3}"
+
+
+def _is_private(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    # 100.64/10 (carrier-grade NAT) is not a LAN even though it is not public.
+    return addr.is_private and addr not in ipaddress.ip_network("100.64.0.0/10")
+
+
+def _android_route() -> dict[str, str]:
+    """`ip route get` resolves through the policy tables: {dev, via, src}."""
+    r = run([ip_cmd(), "route", "get", "1.1.1.1"])
+    out: dict[str, str] = {}
+    if not r.ok:
+        return out
+    for key in ("dev", "via", "src"):
+        m = re.search(rf"\b{key} (\S+)", r.out)
+        if m:
+            out[key] = m.group(1)
+    if not re.fullmatch(_IPV4, out.get("src", "")):
+        return {}
+    if out.get("via") and not re.fullmatch(_IPV4, out["via"]):
+        out.pop("via")
+    return out
+
+
+def _android_addr(dev: str, ip: str) -> dict[str, Any]:
+    info: dict[str, Any] = {}
+    r = run([ip_cmd(), "addr", "show", "dev", dev])
+    if not r.ok:
+        return info
+    m = re.search(rf"inet ({_IPV4})/(\d+)", r.out)
+    if m and m.group(1) == ip:
+        info["prefix"] = int(m.group(2))
+    m = re.search(r"link/ether ([0-9a-fA-F:]{17})", r.out)
+    if m and m.group(1).lower() != _MASKED_MAC:
+        info["mac"] = m.group(1).lower()
+    m = re.search(r"\bmtu (\d+)", r.out)
+    if m:
+        info["mtu"] = int(m.group(1))
+    return info
+
+
+def _udp_local_ip() -> str:
+    """Our outbound IPv4 address. connect() on UDP sends no packet."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("1.1.1.1", 80))
+        return sock.getsockname()[0]
+    except OSError:
+        return ""
+    finally:
+        sock.close()
+
+
+_TERMUX_WIFI: tuple[float, dict[str, Any]] = (0.0, {})
+_TERMUX_WIFI_TTL = 10.0
+_TERMUX_WIFI_FAIL_TTL = 60.0
+
+
+def _termux_wifi() -> dict[str, Any]:
+    """Wi-Fi details from Termux:API (optional add-on). Cached, including failure:
+    with the termux-api package but no Termux:API app the command never returns."""
+    global _TERMUX_WIFI
+    at, cached = _TERMUX_WIFI
+    ttl = _TERMUX_WIFI_FAIL_TTL if cached.get("_failed") else _TERMUX_WIFI_TTL
+    if at and time.time() - at < ttl:
+        return cached
+    out: dict[str, Any] = {}
+    if not have("termux-wifi-connectioninfo"):
+        out["_failed"] = True
+    else:
+        r = run(["termux-wifi-connectioninfo"], timeout=4)
+        try:
+            data = json.loads(r.out) if r.ok else None
+        except json.JSONDecodeError:
+            data = None
+        if not isinstance(data, dict):
+            out["_failed"] = True
+        elif data.get("supplicant_state") == "COMPLETED":
+            ip = str(data.get("ip") or "")
+            if re.fullmatch(_IPV4, ip) and ip != "0.0.0.0":
+                out["ip"] = ip
+            ssid = _clean(str(data.get("ssid") or ""))
+            if ssid and ssid != "<unknown ssid>":
+                out["ssid"] = ssid
+            rssi, speed, freq = data.get("rssi"), data.get("link_speed_mbps"), data.get("frequency_mhz")
+            if isinstance(rssi, int) and -127 < rssi < 0:
+                out["signal_dbm"] = rssi
+            if isinstance(speed, (int, float)) and speed > 0:
+                out["link_mbps"] = float(speed)
+            if isinstance(freq, int) and freq > 0:
+                out["frequency_mhz"] = freq
+                if 2412 <= freq <= 2484:
+                    out["channel"] = 14 if freq == 2484 else (freq - 2407) // 5
+                elif 5160 <= freq <= 5885:
+                    out["channel"] = (freq - 5000) // 5
+    _TERMUX_WIFI = (time.time(), out)
+    return out
+
+
+def _ping_once(ip: str) -> bool:
+    return run(["ping", "-c", "1", "-W", "1", ip], timeout=3).ok
+
+
+def _android_info() -> dict[str, Any]:
+    wifi = _termux_wifi()
+    route = _android_route()
+    data: dict[str, Any] = {"dns": []}
+    if route:
+        dev, ip = route.get("dev", ""), route["src"]
+        data.update(interface=dev, ip=ip)
+        data.update(_android_addr(dev, ip))
+        via = route.get("via", "")
+        if via and _is_private(via) and _is_private(ip):
+            data["gateway"] = via
+            data.setdefault("prefix", 24)
+        else:
+            data["gateway"] = ""  # mobile data or a VPN: no LAN to show
+        if dev:
+            data.update(_linux_counters(dev))
+    else:
+        # netlink denied: find our address without it, and only treat the
+        # network as a LAN when Termux:API confirms Wi-Fi holds that address.
+        ip = _udp_local_ip()
+        data.update(interface="", ip=ip, gateway="")
+        if ip and wifi.get("ip") == ip and _is_private(ip):
+            data.update(interface="wlan0", prefix=24)
+            guess = ".".join(ip.split(".")[:3] + ["1"])
+            if guess != ip and _ping_once(guess):
+                data["gateway"] = guess
+                data["gateway_guessed"] = True
+    on_wifi = bool(wifi.get("ip")) and wifi.get("ip") == data.get("ip")
+    if on_wifi:
+        data.update({k: v for k, v in wifi.items() if k not in ("ip", "_failed")})
+        if not data.get("ssid"):
+            data["connection"] = "Wi-Fi"
+    return data
+
+
+# --------------------------------------------------------------------------- #
 # Windows
 # --------------------------------------------------------------------------- #
 
@@ -516,6 +669,8 @@ class NetworkInfo:
     def _collect(self) -> dict[str, Any]:
         if IS_WINDOWS:
             data = _windows_info()
+        elif IS_ANDROID:
+            data = _android_info()
         elif IS_MACOS:
             dev, gateway = _mac_default_route()
             data = {"interface": dev, "gateway": gateway}
@@ -533,7 +688,12 @@ class NetworkInfo:
                 data.update(_linux_connection(dev))
                 data.update(_linux_counters(dev))
         data.setdefault("dns", [])
-        data["platform"] = "windows" if IS_WINDOWS else "macos" if IS_MACOS else "linux"
+        data["platform"] = (
+            "windows" if IS_WINDOWS
+            else "android" if IS_ANDROID
+            else "macos" if IS_MACOS
+            else "linux"
+        )
         data["hostname"] = _hostname()
         return data
 
@@ -541,6 +701,10 @@ class NetworkInfo:
 def _hostname() -> str:
     import socket
 
+    if IS_ANDROID:
+        r = run(["getprop", "ro.product.model"])
+        if r.ok and r.out.strip():
+            return r.out.strip()
     if IS_MACOS:
         # gethostname() on macOS often returns the DHCP-assigned name or an IP.
         r = run(["scutil", "--get", "ComputerName"])
@@ -555,6 +719,11 @@ def _hostname() -> str:
 def default_gateway() -> str:
     if IS_WINDOWS:
         return _windows_info().get("gateway", "")
+    if IS_ANDROID:
+        # A guessed gateway is fine to display and scan, but never a target
+        # for the saved router password.
+        info = _android_info()
+        return "" if info.get("gateway_guessed") else info.get("gateway", "")
     if IS_MACOS:
         return _mac_default_route()[1]
     return _linux_default_route()[1]

@@ -14,6 +14,7 @@ from typing import Any
 
 from . import config
 from .api import ApiError, App
+from .sysutil import IS_ANDROID, have, run
 
 try:
     from importlib import resources as _resources
@@ -276,6 +277,14 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, data, ctype)
 
 
+def _open_browser(url: str) -> None:
+    # Python's webbrowser module finds no browser inside Termux.
+    if IS_ANDROID and have("termux-open-url"):
+        run(["termux-open-url", url], timeout=10)
+    else:
+        webbrowser.open(url)
+
+
 def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) -> None:
     app = App()
     token = secrets.token_urlsafe(24)
@@ -294,7 +303,7 @@ def serve(host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) 
     print("  Press Ctrl+C to stop.\n")
 
     if open_browser:
-        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.5, lambda: _open_browser(url)).start()
 
     try:
         server.serve_forever()

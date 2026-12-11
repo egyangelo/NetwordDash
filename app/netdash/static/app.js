@@ -432,7 +432,7 @@
     ui.ovDevicesCount.textContent = `${state.devices.length} device${state.devices.length === 1 ? "" : "s"} seen`;
 
     ui.footVersion.textContent = `NetDash ${snapshot.version || ""}`.trim();
-    const platformName = { windows: "Windows", macos: "macOS" }[snapshot.platform] || "Linux";
+    const platformName = { windows: "Windows", macos: "macOS", android: "Android" }[snapshot.platform] || "Linux";
     ui.footPlatform.textContent = `${platformName} · localhost only`;
 
     renderDns(dns);
@@ -453,6 +453,7 @@
       return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
     });
     const pending = !!state.dnsPending;
+    const readOnly = dns.supported === false;
     for (const key of keys) {
       const profile = dns.profiles[key];
       const isPending = pending && state.pendingProfile === key;
@@ -468,13 +469,23 @@
       const marker = isPending ? '<span class="spinner tiny"></span>' : '<span class="dns-check"></span>';
       const servers = isPending
         ? "Applying…"
-        : (profile.servers.length ? profile.servers.join(" · ") : "From router");
+        : readOnly
+          ? (profile.private_dns ? `Private DNS: ${profile.private_dns}` : "Private DNS: Automatic")
+          : (profile.servers.length ? profile.servers.join(" · ") : "From router");
       button.innerHTML = `
         <span class="dns-name">${escapeHtml(profile.label)}${marker}</span>
         <span class="dns-servers">${escapeHtml(servers)}</span>
         <span class="dns-hint">${escapeHtml(profile.hint)}</span>`;
       button.addEventListener("click", () => chooseDns(key));
       ui.dnsGrid.appendChild(button);
+    }
+
+    if (readOnly) {
+      ui.dnsBadge.textContent = "Read-only on this device";
+      ui.dnsBadge.className = "badge";
+      ui.dnsHint.textContent = dns.note || "This device does not let apps change DNS.";
+      ui.dnsHint.className = "hint-line";
+      return;
     }
 
     if (pending) {
@@ -1573,6 +1584,16 @@
     if (dns.profile === key) return;
     const profile = (dns.profiles || {})[key];
     if (!profile) return;
+    if (dns.supported === false) {
+      toast(
+        profile.private_dns
+          ? `Set Private DNS to ${profile.private_dns}`
+          : "Set Private DNS to Automatic",
+        "info",
+        "Settings > Network & internet > Private DNS. Android does not let apps change it."
+      );
+      return;
+    }
 
     const ok = await confirmDialog(
       `Switch DNS to ${profile.label}?`,
@@ -1757,8 +1778,9 @@
       const settings = await api("/api/settings");
       const router = settings.router || {};
       if (!ui.routerHost.value) {
-        ui.routerHost.value = router.host ||
-          (state.snapshot && state.snapshot.network && state.snapshot.network.gateway) || "";
+        const net = (state.snapshot && state.snapshot.network) || {};
+        // A gateway NetDash only guessed is not offered as the login target.
+        ui.routerHost.value = router.host || (net.gateway_guessed ? "" : net.gateway) || "";
       }
       if (!ui.routerUser.value) ui.routerUser.value = router.username || "admin";
       ui.routerRemember.checked = router.remember !== false;
