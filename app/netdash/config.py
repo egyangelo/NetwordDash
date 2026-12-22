@@ -25,6 +25,8 @@ DEFAULTS: dict[str, Any] = {
     "labels": {},
     # Manual device-type overrides keyed by normalized MAC address.
     "types": {},
+    # WE (my.te.eg) captured requests + last known account state.
+    "we": {},
 }
 
 

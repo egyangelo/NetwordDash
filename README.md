@@ -7,6 +7,11 @@ click.
 No third-party packages, no cloud service, no telemetry. Just Python 3 and your
 browser.
 
+> **Now installable on Windows and Linux:** NetDash is a PWA. Start the server,
+> open <http://127.0.0.1:8765/> in Chrome or Edge, then click **Install** in the
+> header (or the install icon in the address bar) to pin it as a standalone
+> desktop app with its own window and Start-menu/application-launcher entry.
+
 ![NetDash dashboard: connection, this computer, gateway and DNS summary above the device list](app/netdash/docs/screen-04.png)
 
 ## Quick start
@@ -37,6 +42,18 @@ only. All launchers pass their arguments through, so:
 
 Requires Python 3.10 or newer. Everything else is part of the standard library.
 
+## Install as a desktop app (PWA) — Windows & Linux
+
+NetDash is now installable as a PWA on **Windows and Linux** with Chrome or
+Edge. With the server running, open <http://127.0.0.1:8765/> and either click
+the **Install** button in the header or use the browser's install icon/address-bar
+menu. The installed app gets a standalone window and a desktop/Start-menu entry.
+
+The installed app opens in its own window. Its service worker caches the static
+UI shell for offline fallback, while `/api/` calls and the tokenized page are
+always fetched live. NetDash still needs its local Python server running when
+you open the app, and the installed shortcut uses the default port `8765`.
+
 ## What it does
 
 | Area | Details |
@@ -54,6 +71,8 @@ Requires Python 3.10 or newer. Everything else is part of the standard library.
 | Speed test | Ping/jitter, download and upload against Cloudflare's public speed endpoints |
 | Router | Optional ZTE login, model detection, router-side client list |
 | Device access | Per-device **Internet** switch written to the router (Wi-Fi where the firmware allows it) |
+| Device control | Agentless Wake-on-LAN, and Windows remote shutdown/restart/cancel/message via built-in OS tools (no software installed on targets) |
+| Desktop app | Installable PWA on Windows and Linux with Chrome or Edge (standalone window, offline fallback) |
 | Packaging | One Python process, one HTML/CSS/JS page, works offline |
 
 ## Device labels
@@ -124,8 +143,9 @@ click a figure to identify it.
   (the same action as the table's **Internet** switch). Connected links show no
   badge; a disconnected link shows a small plug glyph you can click to
   reconnect. Hovering a link shows its action.
-- **Offline filter:** the eye button hides offline devices from the map; the
-  choice is remembered on this computer.
+- **Offline filter:** the eye button, or clicking the offline count in the HUD,
+  hides offline devices from the map and the device list; the choice is
+  remembered on this computer.
 - **Focus:** click one or more categories in the bottom legend to dim every
   other device type and highlight them. Click an active category again to
   remove it, or **Clear** to show everything. Categories with no devices are
@@ -166,8 +186,12 @@ Changing DNS needs administrator rights:
   `sudo ./mac-run.command`.
 - **Windows:** run the terminal as Administrator.
 
-The current DNS servers are read back after the change, so the UI only reports
-success when the setting actually took effect.
+The selected profile always comes from the resolver, not from the saved
+settings: on every refresh the app reads the DNS servers the system is really
+using and highlights the matching profile. Exactly matching servers show that
+profile; anything else (mixed, IPv6-only, or pinned by a VPN) shows as
+**Custom DNS** with the addresses in use. After a change the servers are read
+back, so the UI only reports success when the setting actually took effect.
 
 ## Speed test
 
@@ -181,6 +205,40 @@ traffic goes to Cloudflare. Expect roughly 10-30 MB of data and 10-40 seconds
 depending on the line. The last result stays in memory until the app restarts.
 
 ![DNS profiles and speed-test results](app/netdash/docs/screen-05.png)
+
+## WE account card
+
+The summary row includes a **WE account** card that reads your `my.te.eg`
+subscription: a bar with the data that is left this cycle, used/total, your
+balance and credit, and the renewal date with the monthly price.
+
+NetDash does not reimplement the portal's request signing. The portal signs
+every API request with per-request headers only its own JavaScript can produce,
+and its login is captcha-protected, so the card replays signed requests captured
+from its own Chrome window.
+
+The card has one refresh button. When the card is not linked, or the portal
+session expires, clicking it opens `my.te.eg` in a dedicated Chrome window. If
+saved credentials are available (**Settings → WE account**), NetDash fills them
+in, picks **Service Type → Internet**, clicks **Login**, and waits for you to
+solve the captcha; once the dashboard loads it records the three signed requests
+automatically. Without saved credentials, simply log in manually in that
+window. The password is only used to fill the form; it is never sent anywhere
+but my.te.eg.
+
+NetDash keeps the three captured dashboard requests (quota, balance, offer)
+and replays them verbatim on later refreshes. Only the captured request
+material is stored — in the same owner-only config file as the router password
+(mode `0600`). Everything is requested from this machine only, to `my.te.eg`,
+and only when you refresh.
+
+The dedicated Chrome profile is kept on disk (`%LOCALAPPDATA%\NetDash\chrome-profile`
+on Windows, `/tmp/opencode/te-profile` on Linux), so the my.te.eg login
+persists between captures until the portal session expires. On Windows the
+capture uses Chrome's DevTools protocol without opening the DevTools window,
+so it does not trigger the portal's anti-debug script and only needs Google
+Chrome (Edge is used as a fallback). Linux capture additionally needs
+`tshark`, `pkexec`, `xdotool`, `wmctrl` and `xprop`.
 
 ## Router control
 
@@ -217,6 +275,24 @@ filter settings afterwards.
 Other ZTE firmware may use different page names; those switches stay locked
 instead of writing blindly.
 
+### Router compatibility
+
+NetDash talks to a router's local admin UI, so support is per family, not
+universal.
+
+| Device | Status |
+| --- | --- |
+| ZTE F670L (F670 family) | Tested; Internet blocking verified. |
+| ZTE ZXHN H188A (TE Premium Router) | Experimental. Same ZTE web UI family, so login, model detection and the client list may work. The MAC-filter endpoints and RSA write key can differ; if the switches stay locked, run diagnostics. |
+| Huawei Q22E-E1301 (TE Set-Top Box) | Not a router. It appears as a TV/client and can be blocked through the gateway's MAC filter. |
+| TP-Link range extenders, Nokia mesh beacon | Access points/clients, not gateways. They appear as devices but do not manage the LAN. |
+| Other Huawei/TP-Link/Nokia gateways | Not supported yet. Each needs an adapter for its own login and access-control endpoints. |
+
+The STB cannot block or manage other devices; only the gateway can. To add
+another router model, connect it, run `./linux-run.sh --diagnose`, and use the
+generated diagnostics file (it contains no passwords) to map that firmware's
+endpoints.
+
 If a switch stays locked, run `./linux-run.sh --diagnose` and inspect
 `app/router-diagnostics.json`. It contains the raw access-control responses (no
 passwords) needed to support another firmware variant.
@@ -224,6 +300,29 @@ passwords) needed to support another firmware variant.
 ARP spoofing and Wi-Fi deauthentication would also work, but they are attacks
 that break encryption assumptions and can knock devices off networks. NetDash
 does not do that.
+
+## Device control (agentless)
+
+The **Control** button on a device row (or in the 3D detail panel) opens
+agentless actions. Nothing is installed on the target device; NetDash uses
+tools the operating system already has.
+
+| Action | Works on | How | Limits |
+| --- | --- | --- | --- |
+| **Wake-on-LAN** | Any device with a MAC | Sends a magic packet (UDP broadcast) | Target must have WoL enabled in BIOS/UEFI and NIC; works best on wired/Ethernet; cannot wake devices with no known MAC. |
+| **Shutdown / Restart / Cancel** | Windows PCs | `shutdown /m \\host /s|/r /t <n>` with the current account, or WMI `Win32Shutdown` when you supply target admin credentials | Target must be reachable, allow remote shutdown/WMI, and recognize an admin account. Firewalls commonly block RPC/SMB/WMI. Not available on Linux/mobile targets. |
+| **Send message** | Windows PCs | `msg.exe` to the target session | Requires Remote Desktop Services messaging support; often disabled by default. Not a reliable general notification channel. |
+
+**Mobile (Android/iOS):** there is no agentless LAN way to power a phone off,
+power it back on, or push a local notification. Android can be rebooted/powered
+off over ADB wireless debugging when explicitly enabled, but that is a
+developer-debug path, not a normal user feature, and it cannot turn the phone
+back on. Reliable phone notifications require an internet push service (FCM/APNs)
+and an app on the device, which is outside NetDash's localhost/offline model.
+
+Remote power/message actions are destructive or intrusive: NetDash asks for
+confirmation before shutdown/restart and uses a configurable delay so you can
+cancel.
 
 ## Security
 
@@ -235,7 +334,7 @@ does not do that.
 - Router credentials, if you choose to remember them, are stored in
   `~/.config/netdash/config.json` (`%APPDATA%\NetDash\config.json` on Windows)
   with `0600` permissions. They are never sent back to the browser.
-- There is no outbound traffic except the router's local admin page.
+- Outbound traffic stays local except features you explicitly trigger: router admin pages, Cloudflare speed test, and optional WE (my.te.eg) capture/refresh. Agentless device control sends LAN packets/commands only to the target you select.
 
 ## Platform notes
 
@@ -292,6 +391,7 @@ app/
     server.py              local HTTP server, token auth, static files
     netinfo.py             connection details (Linux, macOS, Windows, Android)
     scanner.py             ping sweep, ARP table, vendor lookup
+    control.py             agentless device control (Wake-on-LAN, Windows remote power/message)
     dnsman.py              DNS profiles and apply/verify
     router/
       base.py              adapter interface

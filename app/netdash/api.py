@@ -7,13 +7,13 @@ import threading
 import time
 from typing import Any
 
-from . import __version__, config
+from . import __version__, config, control, we
 from .dnsman import DnsManager
 from .netinfo import NetworkInfo, default_gateway
 from .router import RouterError, RouterManager, Unsupported
 from .scanner import DeviceScanner, device_type, type_from_name, vendor_for
 from .speedtest import SpeedTest
-from .sysutil import is_admin
+from .sysutil import IS_WINDOWS, is_admin
 
 
 def _normalize_mac(value: str) -> str:
@@ -244,6 +244,26 @@ class App:
                 device["type_override"] = ""
         return devices
 
+    def _find_device(self, mac: str = "", host: str = "") -> dict[str, Any] | None:
+        mac = _normalize_mac(mac)
+        host = str(host or "").strip()
+        for device in self._merge_router_devices(self.scanner.cached()):
+            if mac and _normalize_mac(str(device.get("mac") or "")) == mac:
+                return device
+            if host and str(device.get("ip") or "") == host:
+                return device
+        return None
+
+    def _guard_control_target(self, mac: str = "", host: str = "") -> dict[str, Any] | None:
+        device = self._find_device(mac=mac, host=host)
+        if device and (device.get("is_self") or device.get("is_gateway")):
+            raise ApiError(
+                "Refusing to control this computer or the router itself.",
+                400,
+                "Pick another device from the list.",
+            )
+        return device
+
     def set_device_label(self, body: dict[str, Any]) -> dict[str, Any]:
         mac = _normalize_mac(str(body.get("mac") or ""))
         if not mac:
@@ -303,6 +323,35 @@ class App:
             self.cfg = cfg
         return result
 
+    # -- WE (my.te.eg) account card ---------------------------------------
+    def we_status(self) -> dict[str, Any]:
+        return we.status()
+
+    def we_refresh(self) -> dict[str, Any]:
+        try:
+            return we.refresh()
+        except we.WeError as exc:
+            raise ApiError(str(exc), 400, "Click refresh on the WE card to capture fresh data.") from exc
+
+    # -- WE credentials (optional, for browser auto-fill) -------------------
+    def we_credentials_status(self) -> dict[str, Any]:
+        return we.credentials_status()
+
+    def we_credentials_save(self, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return we.credentials_save(body.get("username"), body.get("password"))
+        except we.WeError as exc:
+            raise ApiError(str(exc), 400) from exc
+
+    def we_credentials_clear(self) -> dict[str, Any]:
+        return we.credentials_clear()
+
+    def we_capture(self) -> dict[str, Any]:
+        try:
+            return we.capture_now()
+        except we.WeError as exc:
+            raise ApiError(str(exc), 400, "Log in and solve the captcha in the Chrome window, then retry.") from exc
+
     def router_login(self, body: dict[str, Any]) -> dict[str, Any]:
         host = str(body.get("host") or "").strip() or default_gateway()
         username = str(body.get("username") or "").strip()
@@ -361,11 +410,7 @@ class App:
         if not mac:
             raise ApiError("A device MAC address is required.")
 
-        # Never let the dashboard lock out the machine running it or the router.
-        known = self._merge_router_devices(self.scanner.cached())
-        for device in known:
-            if device.get("mac") == mac and (device.get("is_self") or device.get("is_gateway")):
-                raise ApiError("Refusing to change access for this computer or the router itself.")
+        self._guard_control_target(mac=mac)
 
         adapter = self.router.adapter()
         if adapter is None:
@@ -380,6 +425,74 @@ class App:
             raise ApiError(str(exc), 501, "The router firmware does not expose this action.") from exc
         except RouterError as exc:
             raise ApiError(str(exc), 502) from exc
+
+    # -- agentless device control ------------------------------------------
+    def control_capabilities(self) -> dict[str, Any]:
+        return {
+            "platform": "windows" if IS_WINDOWS else "linux",
+            "wake_on_lan": True,
+            "remote_power": IS_WINDOWS,
+            "remote_message": IS_WINDOWS,
+            "note": (
+                "Remote power and messaging use the Windows tools built into this computer. "
+                "There is no agentless, cross-platform way to power off or message a phone, "
+                "and iOS/Android cannot be powered back on remotely."
+            ),
+        }
+
+    def wake_device(self, body: dict[str, Any]) -> dict[str, Any]:
+        mac = control.normalize_mac(str(body.get("mac") or ""))
+        device = self._find_device(mac=mac, host=str(body.get("host") or ""))
+        if not mac and device:
+            mac = control.normalize_mac(str(device.get("mac") or ""))
+        if not mac:
+            raise ApiError("A valid device MAC address is required for Wake-on-LAN.")
+        self._guard_control_target(mac=mac)
+        snap = self._snapshot()
+        try:
+            return control.wake(mac, targets=control.broadcasts(snap.get("ip", ""), snap.get("prefix")))
+        except control.ControlError as exc:
+            raise ApiError(exc.message, exc.status, exc.hint) from exc
+
+    def control_power(self, body: dict[str, Any]) -> dict[str, Any]:
+        action = str(body.get("action") or "shutdown").strip().lower()
+        if action not in ("shutdown", "restart", "cancel"):
+            raise ApiError("Action must be shutdown, restart, or cancel.")
+        host = str(body.get("host") or body.get("ip") or "").strip()
+        mac = control.normalize_mac(str(body.get("mac") or ""))
+        device = self._guard_control_target(mac=mac, host=host)
+        if not host and device:
+            host = str(device.get("ip") or "")
+        if not host:
+            raise ApiError("A device address is required.", 400, "Scan the network first so NetDash knows the device IP.")
+        try:
+            if action == "cancel":
+                return control.cancel_pending(host)
+            delay = control.validate_delay(body.get("delay"), control.DEFAULT_DELAY)
+            username = str(body.get("username") or "").strip()
+            password = str(body.get("password") or "")
+            if username and not password:
+                raise ApiError("Enter the password for that account, or leave both blank.")
+            return control.power(action, host, delay, username, password)
+        except control.ControlError as exc:
+            raise ApiError(exc.message, exc.status, exc.hint) from exc
+
+    def control_message(self, body: dict[str, Any]) -> dict[str, Any]:
+        host = str(body.get("host") or body.get("ip") or "").strip()
+        mac = control.normalize_mac(str(body.get("mac") or ""))
+        device = self._guard_control_target(mac=mac, host=host)
+        if not host and device:
+            host = str(device.get("ip") or "")
+        if not host:
+            raise ApiError("A device address is required.", 400, "Scan the network first so NetDash knows the device IP.")
+        try:
+            return control.send_message(
+                host,
+                str(body.get("message") or ""),
+                int(body.get("seconds") or control.DEFAULT_MESSAGE_SECONDS),
+            )
+        except control.ControlError as exc:
+            raise ApiError(exc.message, exc.status, exc.hint) from exc
 
     def settings(self) -> dict[str, Any]:
         cfg = config.load()

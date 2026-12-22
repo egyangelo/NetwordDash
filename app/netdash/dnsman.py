@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shlex
+import time
 from typing import Any
 
 from .netinfo import NetworkInfo, mac_service_for
@@ -50,22 +51,34 @@ PROFILES: dict[str, dict[str, Any]] = {
 
 
 def detect_profile(snapshot: dict[str, Any]) -> str:
-    """Best guess at the configured profile from a network snapshot."""
-    servers = list(snapshot.get("dns") or [])
+    """Report the profile that matches what the resolver is really using.
+
+    The answer comes from the resolver, never from the saved config. DHCP
+    counts as ``none`` even when the router hands out addresses that look like
+    a built-in profile, because nothing was pinned manually. A partial match is
+    not a profile: mixed servers are ``custom``, so the UI never highlights a
+    profile that is not actually applied.
+    """
+    servers = [str(s).strip() for s in (snapshot.get("dns") or []) if str(s).strip()]
+    if not servers:
+        return "none"
     if snapshot.get("auto_dns") is True:
         return "none"
     return _match(servers)
 
 
+def _ipv4_servers(servers: list[str]) -> set[str]:
+    # The built-in profiles are IPv4. An additional IPv6 resolver should not
+    # hide the fact that the IPv4 servers match a profile.
+    return {str(s).strip() for s in servers if str(s).strip() and ":" not in str(s)}
+
+
 def _match(servers: list[str]) -> str:
-    normalized = {s.strip() for s in servers if s.strip()}
+    normalized = _ipv4_servers(servers)
     if not normalized:
-        return "none"
+        return "custom"
     for key, profile in PROFILES.items():
         if profile["servers"] and set(profile["servers"]) == normalized:
-            return key
-    for key, profile in PROFILES.items():
-        if profile["servers"] and normalized & set(profile["servers"]):
             return key
     return "custom"
 
@@ -209,7 +222,9 @@ class DnsManager:
         self.netinfo = netinfo
 
     def state(self, iface: str = "") -> dict[str, Any]:
-        snap = self.netinfo.snapshot()
+        # Force a fresh resolver read: the selected card must be the DNS that
+        # is in effect now, not a cached reading from before an external change.
+        snap = self.netinfo.snapshot(force=True)
         iface = iface or snap.get("interface", "")
         servers = list(snap.get("dns") or [])
         if IS_ANDROID:
@@ -227,6 +242,7 @@ class DnsManager:
             "supported": True,
             "servers": servers,
             "profile": active,
+            "auto_dns": bool(snap.get("auto_dns")),
             "profiles": PROFILES,
             "interface": iface,
             "admin": is_admin(),
@@ -256,9 +272,61 @@ class DnsManager:
         if not result.get("ok"):
             return {**result, "profile": profile_key}
 
-        # Give the resolver a moment, then report what actually took effect.
+        # Re-applying the connection can take a moment. Give the resolver a
+        # short, bounded window to show the requested servers, then report what
+        # is truly in effect.
         latest = self.netinfo.snapshot(force=True)
-        result["servers"] = latest.get("dns", [])
+        if profile_key != "none":
+            expected = set(profile["servers"])
+            for _ in range(8):
+                actual = _ipv4_servers(latest.get("dns") or [])
+                if actual == expected:
+                    break
+                time.sleep(0.25)
+                latest = self.netinfo.snapshot(force=True)
+
+            actual_servers = list(latest.get("dns") or [])
+            effective = detect_profile(latest)
+            if _ipv4_servers(actual_servers) != expected:
+                actual_text = ", ".join(actual_servers) or "no DNS servers"
+                return {
+                    "ok": False,
+                    "error": f"DNS did not change: the system still reports {actual_text}.",
+                    "hint": "A VPN, systemd-resolved, or another connection may be overriding it.",
+                    "servers": actual_servers,
+                    "profile": effective,
+                    "effective": effective,
+                }
+            result["servers"] = actual_servers
+            result["profile"] = profile_key
+            result["effective"] = effective
+            result["auto_dns"] = bool(latest.get("auto_dns"))
+            return result
+
+        # Automatic: NetworkManager must be back on DHCP-provided servers.
+        # When the platform reports that state, wait for it instead of
+        # assuming the switch worked.
+        for _ in range(8):
+            if latest.get("auto_dns") is not False:
+                break
+            time.sleep(0.25)
+            latest = self.netinfo.snapshot(force=True)
+
+        actual_servers = list(latest.get("dns") or [])
+        effective = detect_profile(latest)
+        if latest.get("auto_dns") is False:
+            return {
+                "ok": False,
+                "error": "DNS is still set manually: the system reports "
+                         f"{', '.join(actual_servers) or 'no DNS servers'}.",
+                "hint": "Another connection profile or a VPN may be pinning DNS.",
+                "servers": actual_servers,
+                "profile": effective,
+                "effective": effective,
+                "auto_dns": False,
+            }
+        result["servers"] = actual_servers
         result["profile"] = profile_key
-        result["effective"] = detect_profile(latest)
+        result["effective"] = effective
+        result["auto_dns"] = latest.get("auto_dns") is True
         return result

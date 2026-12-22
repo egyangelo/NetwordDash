@@ -3,11 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#2dd4bf">
+  <meta name="application-name" content="NetDash">
 <meta name="netdash-token" content="__NETDASH_TOKEN__">
   <title>NetDash</title>
   <script src="/static/theme.js"></script>
   <link rel="stylesheet" href="/static/style.css">
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
 </head>
 <body>
 
@@ -60,9 +64,19 @@
           <span>Dark</span>
         </button>
       </div>
+      <button id="router-signin" class="btn primary" type="button" data-router-signin
+              aria-label="Sign in to router" title="Sign in to router" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="icon"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5M15 12H3"/></svg>
+        <span class="btn-label">Sign in</span>
+      </button>
       <span id="admin-pill" class="pill" hidden>
         <span class="dot"></span><span id="admin-text">Read-only</span>
       </span>
+      <button id="install-btn" class="btn ghost" type="button" hidden
+              title="Install NetDash as an app" aria-label="Install NetDash as an app">
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="icon"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        <span class="btn-label">Install</span>
+      </button>
       <button id="refresh-btn" class="btn ghost" type="button">
         <svg viewBox="0 0 24 24" aria-hidden="true" class="icon"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg>
         <span class="btn-label">Refresh</span>
@@ -75,6 +89,17 @@
       </button>
     </div>
   </header>
+
+  <section class="auth-banner" id="router-auth-banner" aria-live="polite" hidden>
+    <span class="auth-banner-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><path d="M12 14.5V17"/></svg>
+    </span>
+    <div class="auth-banner-text">
+      <strong>You're not signed in to your router</strong>
+      <p>Showing the local network scan only. Router device details, blocked status and access controls stay unavailable until you sign in.</p>
+    </div>
+    <button class="btn primary" type="button" data-router-signin>Sign in to router</button>
+  </section>
 
   <main id="view-dashboard">
     <section class="cards" aria-label="Network summary">
@@ -93,19 +118,30 @@
         </div>
       </article>
 
-      <article class="card">
+      <article class="card we-card" id="we-card">
         <div class="card-label">
-          <span class="card-icon accent-blue">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+          <span class="card-icon accent-we">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5V12h8.5"/></svg>
           </span>
-          This computer
+          WE account
+          <span class="we-tools">
+            <button class="card-tool" id="we-sync-btn" type="button"
+                    title="Link my.te.eg account" aria-label="Link my.te.eg account">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg>
+            </button>
+          </span>
         </div>
-        <div class="card-value mono" id="ov-ip">—</div>
-        <div class="card-meta mono" id="ov-mac">—</div>
-        <div class="card-foot" id="ov-interface">—</div>
+        <div class="card-value" id="we-value">—</div>
+        <div class="we-bar" id="we-bar" hidden>
+          <div class="we-bar-fill" id="we-bar-fill"></div>
+        </div>
+        <div class="card-meta" id="we-meta">Not linked — press refresh to log in</div>
+        <div class="card-foot">
+          <span id="we-foot-text"></span>
+        </div>
       </article>
 
-      <article class="card">
+      <article class="card" id="gateway-card">
         <div class="card-label">
           <span class="card-icon accent-violet">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01"/></svg>
@@ -130,7 +166,7 @@
       </article>
     </section>
 
-    <section class="panel">
+    <section class="panel devices-panel">
       <div class="panel-head devices-head">
         <div>
           <h2>Devices</h2>
@@ -148,6 +184,11 @@
             <svg viewBox="0 0 24 24" aria-hidden="true" class="icon"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
             <input id="search" type="search" placeholder="Filter devices" autocomplete="off">
           </label>
+          <button class="btn ghost icon-only offline-filter" id="devices-hide-offline" type="button"
+                  title="Hide offline devices" aria-label="Hide offline devices" aria-pressed="false">
+            <svg class="icon icon-eye" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+            <svg class="icon icon-eye-off" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 3 18 18"/><path d="M10.6 6.2A11 11 0 0 1 12 6c6.5 0 10 6 10 6a17.5 17.5 0 0 1-3.2 3.8M6.6 6.6C3.8 8.3 2 12 2 12s3.5 6 10 6a10 10 0 0 0 4.5-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+          </button>
           <button id="scan-btn" class="btn" type="button">
             <svg viewBox="0 0 24 24" aria-hidden="true" class="icon"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg>
             <span id="scan-label">Scan now</span>
@@ -165,6 +206,7 @@
               <th>Status</th>
               <th class="center">Internet</th>
               <th class="center">Wi-Fi</th>
+              <th class="center">Control</th>
             </tr>
           </thead>
           <tbody id="device-rows"></tbody>
@@ -188,6 +230,7 @@
         <span class="badge" id="dns-badge">—</span>
       </div>
       <div class="dns-grid" id="dns-grid" role="radiogroup" aria-label="DNS profile"></div>
+      <p class="dns-effective" id="dns-effective"></p>
       <p class="hint-line" id="dns-hint"></p>
     </section>
 
@@ -226,7 +269,10 @@
 
       <div class="scene-hud">
         <span class="scene-stat"><span class="stat-dot online"></span><b id="scene-online">0</b> online</span>
-        <span class="scene-stat"><span class="stat-dot offline"></span><b id="scene-offline">0</b> offline</span>
+        <button class="scene-stat scene-stat-btn" id="scene-offline-stat" type="button"
+                title="Hide offline devices" aria-label="Hide offline devices" aria-pressed="false">
+          <span class="stat-dot offline"></span><b id="scene-offline">0</b> offline
+        </button>
         <span class="scene-stat"><span class="stat-dot blocked"></span><b id="scene-blocked">0</b> blocked</span>
         <span class="scene-stat router-stat" id="scene-router-stat">
           <span class="stat-dot"></span><span id="scene-router-text">Router not connected</span>
@@ -389,7 +435,30 @@
     </section>
 
     <section class="field-group">
-      <h3>About</h3>
+      <h3>WE account (auto-capture)</h3>
+      <p class="muted small">
+        Optional. Saved locally (mode 0600) so NetDash can auto-fill the
+        my.te.eg login form, pick Service Type Internet and click Login when a
+        session expires. The captcha still has to be solved by you in the
+        browser window that opens. NetDash keeps a dedicated Chrome profile, so
+        the portal stays signed in between captures until its session expires.
+      </p>
+      <div class="field-split">
+        <label class="field">
+          <span>Username</span>
+          <input id="we-user" type="text" placeholder="my.te.eg username" autocomplete="username">
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input id="we-pass" type="password" placeholder="my.te.eg password" autocomplete="current-password">
+        </label>
+      </div>
+      <div class="row">
+        <button id="we-save-creds" class="btn primary" type="button">Save credentials</button>
+        <button id="we-clear-creds" class="btn ghost" type="button">Forget</button>
+      </div>
+      <p class="muted small" id="we-creds-status"></p>
+    </section>
       <p class="muted small">
         NetDash runs entirely on this computer and only listens on <code>127.0.0.1</code>.
         Router credentials are stored locally in a file only your user can read.
@@ -411,6 +480,69 @@
       <button value="ok" id="dialog-ok" class="btn primary" type="submit">Continue</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="control-dialog" class="dialog control-dialog" aria-label="Device control">
+  <div class="control-form">
+    <div class="control-head">
+      <div>
+        <h3 id="control-title">Control device</h3>
+        <p id="control-sub" class="muted small"></p>
+      </div>
+      <button id="control-close" class="btn ghost icon-only" type="button" aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="icon"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <p class="hint-line" id="control-note"></p>
+
+    <section class="field-group control-group">
+      <h3>Wake-on-LAN</h3>
+      <p class="muted small">Sends a magic packet to the device's MAC address. The target must have Wake-on-LAN enabled in its firmware/NIC settings.</p>
+      <div class="row">
+        <button id="control-wake" class="btn" type="button">Send wake packet</button>
+      </div>
+    </section>
+
+    <section class="field-group control-group" id="control-power-group">
+      <h3>Remote power (Windows)</h3>
+      <p class="muted small">Uses this Windows computer's built-in remote shutdown tools. No software is installed on the target, but the target must allow the request and recognize an administrator account.</p>
+      <label class="field">
+        <span>Delay before action (seconds)</span>
+        <input id="control-delay" type="number" min="0" max="3600" step="5" value="60">
+      </label>
+      <div class="field-split">
+        <label class="field">
+          <span>Target admin username (optional)</span>
+          <input id="control-user" type="text" placeholder="DOMAIN\user or .\Administrator" autocomplete="off">
+        </label>
+        <label class="field">
+          <span>Target admin password (optional)</span>
+          <input id="control-pass" type="password" placeholder="Leave blank to use this account" autocomplete="off">
+        </label>
+      </div>
+      <p class="muted small">Leave credentials blank to use the current Windows account. Credentials are sent only to the target for this action and are not stored.</p>
+      <div class="row control-actions">
+        <button id="control-shutdown" class="btn danger" type="button">Shutdown</button>
+        <button id="control-restart" class="btn" type="button">Restart</button>
+        <button id="control-cancel" class="btn ghost" type="button">Cancel pending</button>
+      </div>
+    </section>
+
+    <section class="field-group control-group" id="control-message-group">
+      <h3>Remote message (Windows)</h3>
+      <p class="muted small">Uses Windows <code>msg.exe</code>. It works only when the target accepts Remote Desktop Services messages; many Windows setups block it by default.</p>
+      <label class="field">
+        <span>Message</span>
+        <textarea id="control-message" rows="3" maxlength="480" placeholder="Message to show on the target device"></textarea>
+      </label>
+      <div class="row">
+        <button id="control-send-message" class="btn primary" type="button">Send message</button>
+      </div>
+    </section>
+
+    <p class="hint-line warn" id="control-status" hidden></p>
+  </div>
 </dialog>
 
 <script src="/static/scene3d.js"></script>

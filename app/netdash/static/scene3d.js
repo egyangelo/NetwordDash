@@ -911,6 +911,7 @@
     let focusTypes = [];
     let themeName = "dark";
     let palette = SCENE_PALETTES.dark;
+    let signedOut = false;
     let hoverHit = null;
     const nodeHits = [];
     const linkHits = [];
@@ -1040,6 +1041,9 @@
       focusTypes = Array.isArray(payload.focusTypes) ? payload.focusTypes.slice() : [];
       themeName = payload.theme === "light" ? "light" : "dark";
       palette = SCENE_PALETTES[themeName];
+      signedOut = payload.signedOut !== undefined
+        ? !!payload.signedOut
+        : payload.router && payload.router.connected === false;
       const requestedScale = Number(payload.iconScale);
       iconScale = Number.isFinite(requestedScale) ? clamp(requestedScale, 0.4, 1) : 1;
       const hideOffline = !!payload.hideOffline;
@@ -1446,7 +1450,9 @@
         const hovered = hoverHit && hoverHit.type === "link" && hoverHit.key === node.key;
         const selected = node.key === selectedKey;
         const emphasized = isFocused(node.device) || hovered || selected;
-        const color = emphasized ? (blocked ? BLOCK_COLOR : style.color) : palette.dim;
+        const color = signedOut
+          ? (emphasized ? palette.labelMuted : palette.dim)
+          : (emphasized ? (blocked ? BLOCK_COLOR : style.color) : palette.dim);
 
         const a = project(vec(lane, trunkTop, 0));
         const b = project(vec(lane, armY, 0));
@@ -1473,7 +1479,7 @@
         ctx.strokeStyle = rgba(
           color, emphasized ? (offline ? 0.28 : (hovered || selected ? 0.85 : 0.6)) : 0.14,
         );
-        if (!REDUCED_MOTION && (blocked || offline)) {
+        if (!REDUCED_MOTION && !signedOut && (blocked || offline)) {
           ctx.setLineDash(blocked ? [3, 7] : [4, 8]);
           ctx.lineDashOffset = -((elapsed * 16 + node.phase * 6) % 13);
         }
@@ -1490,7 +1496,7 @@
         ctx.fill();
 
         if (emphasized && !blocked && !offline && !REDUCED_MOTION
-          && (hovered || selected)) {
+          && !signedOut && (hovered || selected)) {
           const path = [a, b, c, d];
           for (let i = 0; i < 2; i += 1) {
             const t = (elapsed * 0.22 + node.phase * 0.11 + i / 2) % 1;
@@ -1547,7 +1553,9 @@
         const hovered = hoverHit && hoverHit.type === "link" && hoverHit.key === node.key;
         const selected = node.key === selectedKey;
         const emphasized = isFocused(node.device) || hovered || selected;
-        const color = emphasized ? (blocked ? BLOCK_COLOR : style.color) : palette.dim;
+        const color = signedOut
+          ? (emphasized ? palette.labelMuted : palette.dim)
+          : (emphasized ? (blocked ? BLOCK_COLOR : style.color) : palette.dim);
 
         ctx.save();
         ctx.lineCap = "round";
@@ -1556,7 +1564,7 @@
           color,
           emphasized ? (offline ? 0.2 : (hovered || selected ? 0.8 : 0.46)) : 0.1,
         );
-        if (!REDUCED_MOTION && (blocked || offline)) {
+        if (!REDUCED_MOTION && !signedOut && (blocked || offline)) {
           ctx.setLineDash(blocked ? [3, 7] : [4, 8]);
           ctx.lineDashOffset = -((elapsed * 16 + node.phase * 6) % 13);
         } else {
@@ -1577,7 +1585,7 @@
           ctx.stroke();
         }
 
-        if (emphasized && !blocked && !offline && !REDUCED_MOTION) {
+        if (emphasized && !blocked && !offline && !REDUCED_MOTION && !signedOut) {
           for (let i = 0; i < 3; i += 1) {
             const t = ((elapsed * 0.19 + node.phase * 0.12 + i / 3) % 1);
             const point = curvePoint(a, control, b, t);
@@ -1681,7 +1689,7 @@
           && device.online !== false
           && !device.is_self
           && !device.is_gateway;
-        drawPlugGlyph(hit.mid.x, hit.mid.y, enabled ? palette.reconnect : palette.dim, enabled, hovered);
+        drawPlugGlyph(hit.mid.x, hit.mid.y, enabled && !signedOut ? palette.reconnect : palette.dim, enabled, hovered);
       }
     }
 
@@ -1738,7 +1746,7 @@
 
       ctx.beginPath();
       ctx.arc(boxX + 9, boxY + (compact ? 10.5 : 12), 2.6, 0, TAU);
-      ctx.fillStyle = device.blocked ? BLOCK_COLOR : rgba(color, online ? 1 : 0.55);
+      ctx.fillStyle = (!signedOut && device.blocked) ? BLOCK_COLOR : rgba(color, online ? 1 : 0.55);
       ctx.fill();
 
       ctx.font = `600 11.5px ${FONT}`;
@@ -1761,7 +1769,9 @@
       const selected = node.key === selectedKey;
       const hovered = hoverHit && hoverHit.type === "node" && hoverHit.key === node.key;
       const emphasized = isFocused(device) || selected || hovered;
-      const color = emphasized ? style.color : palette.dim;
+      const color = signedOut
+        ? (emphasized ? palette.labelMuted : palette.dim)
+        : (emphasized ? style.color : palette.dim);
 
       ctx.save();
       const dimAlpha = node.isRouter ? 0.5 : 0.22;
@@ -1798,7 +1808,7 @@
 
       ctx.translate(point.x, point.y);
       drawDeviceShape(ctx, device, s, color);
-      if (device.blocked) drawBlockedBadge(ctx, s);
+      if (!signedOut && device.blocked) drawBlockedBadge(ctx, s);
       ctx.restore();
 
       // Tree rows sit close together, so their labels are name-only unless

@@ -166,6 +166,16 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             self._serve_index()
             return
+        if path == "/manifest.webmanifest":
+            self._serve_static("manifest.webmanifest", "application/manifest+json; charset=utf-8")
+            return
+        if path == "/sw.js":
+            self._serve_static(
+                "sw.js",
+                "text/javascript; charset=utf-8",
+                {"Service-Worker-Allowed": "/"},
+            )
+            return
         if path.startswith("/static/"):
             self._serve_static(path[len("/static/"):])
             return
@@ -215,6 +225,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.app.router_diagnostics())
             elif path == "/api/speedtest/status":
                 self._json(200, self.app.speedtest_status())
+            elif path == "/api/we":
+                self._json(200, self.app.we_status())
+            elif path == "/api/we/credentials":
+                self._json(200, self.app.we_credentials_status())
+            elif path == "/api/control/capabilities":
+                self._json(200, self.app.control_capabilities())
             else:
                 self._error(404, "Unknown API endpoint.")
         except ApiError as exc:
@@ -249,6 +265,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.app.set_device_type(body)
         if path == "/api/speedtest/start":
             return self.app.start_speedtest()
+        if path == "/api/we/refresh":
+            return self.app.we_refresh()
+        if path == "/api/we/credentials":
+            return self.app.we_credentials_save(body)
+        if path == "/api/we/credentials/clear":
+            return self.app.we_credentials_clear()
+        if path == "/api/we/capture":
+            return self.app.we_capture()
+        if path == "/api/control/wake":
+            return self.app.wake_device(body)
+        if path == "/api/control/power":
+            return self.app.control_power(body)
+        if path == "/api/control/message":
+            return self.app.control_message(body)
         if path == "/api/settings":
             return self.app.save_settings(body)
         raise ApiError("Unknown API endpoint.", 404)
@@ -262,7 +292,12 @@ class Handler(BaseHTTPRequestHandler):
         html = html.replace(TOKEN_PLACEHOLDER, self.server.token)  # type: ignore[attr-defined]
         self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
 
-    def _serve_static(self, name: str) -> None:
+    def _serve_static(
+        self,
+        name: str,
+        content_type: str | None = None,
+        extra: dict[str, str] | None = None,
+    ) -> None:
         name = urllib.parse.unquote(name).lstrip("/").replace("\\", "/")
         parts = [p for p in name.split("/") if p not in ("", ".")]
         if not parts or ".." in parts or name.startswith("."):
@@ -273,8 +308,8 @@ class Handler(BaseHTTPRequestHandler):
         if data is None:
             self._error(404, "Not found.")
             return
-        ctype = mimetypes.guess_type(safe)[0] or "application/octet-stream"
-        self._send(200, data, ctype)
+        ctype = content_type or mimetypes.guess_type(safe)[0] or "application/octet-stream"
+        self._send(200, data, ctype, extra)
 
 
 def _open_browser(url: str) -> None:

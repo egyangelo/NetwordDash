@@ -6,6 +6,8 @@
 
   const ui = {
     hostname: $("#hostname"),
+    authBanner: $("#router-auth-banner"),
+    routerSignin: $("#router-signin"),
     adminPill: $("#admin-pill"),
     adminText: $("#admin-text"),
     ovSsid: $("#ov-ssid"),
@@ -13,9 +15,18 @@
     ovSignal: $("#ov-signal"),
     signalBars: $("#signal-bars"),
     signalText: $("#signal-text"),
-    ovIp: $("#ov-ip"),
-    ovMac: $("#ov-mac"),
-    ovInterface: $("#ov-interface"),
+    weCard: $("#we-card"),
+    weValue: $("#we-value"),
+    weBar: $("#we-bar"),
+    weBarFill: $("#we-bar-fill"),
+    weMeta: $("#we-meta"),
+    weFootText: $("#we-foot-text"),
+    weSync: $("#we-sync-btn"),
+    weUser: $("#we-user"),
+    wePass: $("#we-pass"),
+    weSaveCreds: $("#we-save-creds"),
+    weClearCreds: $("#we-clear-creds"),
+    weCredsStatus: $("#we-creds-status"),
     ovGateway: $("#ov-gateway"),
     ovRouterModel: $("#ov-router-model"),
     ovRouterHost: $("#ov-router-host"),
@@ -24,12 +35,15 @@
     ovDevicesCount: $("#ov-devices-count"),
     dnsGrid: $("#dns-grid"),
     dnsBadge: $("#dns-badge"),
+    dnsEffective: $("#dns-effective"),
     dnsHint: $("#dns-hint"),
     devicesSub: $("#devices-sub"),
     rows: $("#device-rows"),
     empty: $("#empty-state"),
     emptyText: $("#empty-text"),
     search: $("#search"),
+    devicesHideOffline: $("#devices-hide-offline"),
+    installBtn: $("#install-btn"),
     scanBtn: $("#scan-btn"),
     scanLabel: $("#scan-label"),
     accessNote: $("#access-note"),
@@ -62,6 +76,23 @@
     dialogBody: $("#dialog-body"),
     dialogHint: $("#dialog-hint"),
     dialogOk: $("#dialog-ok"),
+    controlDialog: $("#control-dialog"),
+    controlTitle: $("#control-title"),
+    controlSub: $("#control-sub"),
+    controlNote: $("#control-note"),
+    controlStatus: $("#control-status"),
+    controlWake: $("#control-wake"),
+    controlDelay: $("#control-delay"),
+    controlUser: $("#control-user"),
+    controlPass: $("#control-pass"),
+    controlShutdown: $("#control-shutdown"),
+    controlRestart: $("#control-restart"),
+    controlCancel: $("#control-cancel"),
+    controlMessage: $("#control-message"),
+    controlSendMessage: $("#control-send-message"),
+    controlClose: $("#control-close"),
+    controlPowerGroup: $("#control-power-group"),
+    controlMessageGroup: $("#control-message-group"),
     viewDashboard: $("#view-dashboard"),
     view3d: $("#view-3d"),
     viewTabs: document.querySelectorAll(".view-tab"),
@@ -72,6 +103,7 @@
     sceneEmptyText: $("#scene-empty-text"),
     sceneOnline: $("#scene-online"),
     sceneOffline: $("#scene-offline"),
+    sceneOfflineStat: $("#scene-offline-stat"),
     sceneBlocked: $("#scene-blocked"),
     sceneRouterStat: $("#scene-router-stat"),
     sceneRouterText: $("#scene-router-text"),
@@ -111,6 +143,10 @@
     iconScale: 1,
     theme: "dark",
     themeMode: "auto",
+    we: null,
+    weCreds: null,
+    controlCaps: null,
+    controlTarget: null,
   };
 
   // ---------------------------------------------------------------- helpers
@@ -194,6 +230,69 @@
       ui.dialog.returnValue = "cancel";
       ui.dialog.showModal();
     });
+  }
+
+  function controlTargetLabel(device) {
+    const name = device.label || device.name || device.vendor || device.ip || "Device";
+    const ip = device.ip ? ` · ${device.ip}` : "";
+    const mac = device.mac ? ` · ${macText(device.mac)}` : "";
+    return `${name}${ip}${mac}`;
+  }
+
+  function setControlStatus(message = "", kind = "warn") {
+    ui.controlStatus.textContent = message;
+    ui.controlStatus.hidden = !message;
+    ui.controlStatus.className = `hint-line ${kind === "ok" ? "" : "warn"}`.trim();
+  }
+
+  function controlBusy(busy) {
+    for (const btn of [ui.controlWake, ui.controlShutdown, ui.controlRestart, ui.controlCancel, ui.controlSendMessage]) {
+      btn.disabled = busy;
+    }
+  }
+
+  async function loadControlCapabilities() {
+    try {
+      state.controlCaps = await api("/api/control/capabilities");
+    } catch (error) {
+      state.controlCaps = { wake_on_lan: true, remote_power: false, remote_message: false };
+    }
+  }
+
+  function openControlDialog(device) {
+    state.controlTarget = device;
+    const caps = state.controlCaps || {};
+    ui.controlTitle.textContent = `Control ${device.label || device.name || device.ip || "device"}`;
+    ui.controlSub.textContent = controlTargetLabel(device);
+    ui.controlNote.textContent = caps.note || "Agentless controls use tools already present on this computer and the target.";
+    ui.controlPowerGroup.hidden = !caps.remote_power;
+    ui.controlMessageGroup.hidden = !caps.remote_message;
+    ui.controlWake.disabled = !device.mac;
+    ui.controlWake.title = device.mac ? "Send a Wake-on-LAN magic packet" : "A MAC address is required for Wake-on-LAN";
+    setControlStatus("");
+    if (!ui.controlDialog.open) ui.controlDialog.showModal();
+  }
+
+  async function runControlAction(button, work, successKind = "ok") {
+    if (!state.controlTarget) return;
+    const original = button.textContent;
+    controlBusy(true);
+    button.textContent = "Working…";
+    setControlStatus("");
+    try {
+      const result = await work(state.controlTarget);
+      const message = result.message || "Done.";
+      toast(message, successKind);
+      setControlStatus(message, "ok");
+      return result;
+    } catch (error) {
+      const msg = error.message || "The action failed.";
+      toast(msg, "error", error.hint || "");
+      setControlStatus(error.hint ? `${msg} ${error.hint}` : msg, "warn");
+    } finally {
+      button.textContent = original;
+      controlBusy(false);
+    }
   }
 
   function fmtBytes(value) {
@@ -283,8 +382,6 @@
         /* private mode: remembering the choice is optional */
       }
     }
-    const net = (state.snapshot && state.snapshot.network) || {};
-    ui.ovMac.innerHTML = macMarkup(net.mac, "No MAC address");
     renderDevices(state.lastPayload || { devices: state.devices, scanned_at: 0, subnet: "" });
     refreshNodePanel();
   }
@@ -413,13 +510,6 @@
       ui.ovSignal.hidden = true;
     }
 
-    ui.ovIp.textContent = net.ip ? `${net.ip}${net.prefix ? `/${net.prefix}` : ""}` : "—";
-    ui.ovMac.innerHTML = macMarkup(net.mac, "No MAC address");
-    const traffic = [];
-    if (net.rx_bytes !== undefined) traffic.push(`↓ ${fmtBytes(net.rx_bytes)}`);
-    if (net.tx_bytes !== undefined) traffic.push(`↑ ${fmtBytes(net.tx_bytes)}`);
-    ui.ovInterface.textContent = traffic.length ? traffic.join("   ") : (net.interface || "—");
-
     ui.ovGateway.textContent = net.gateway || "—";
     ui.ovRouterModel.textContent = router.connected
       ? `${router.model || "Router"} · connected`
@@ -488,6 +578,18 @@
       return;
     }
 
+    if (dns.profile === "custom") {
+      const custom = document.createElement("div");
+      custom.className = "dns-card custom selected";
+      custom.setAttribute("role", "radio");
+      custom.setAttribute("aria-checked", "true");
+      custom.innerHTML = `
+        <span class="dns-name">Custom DNS<span class="dns-check"></span></span>
+        <span class="dns-servers">${escapeHtml((dns.servers || []).join(" · ") || "—")}</span>
+        <span class="dns-hint">Set outside NetDash. Pick a profile above to replace it.</span>`;
+      ui.dnsGrid.appendChild(custom);
+    }
+
     if (pending) {
       ui.dnsBadge.innerHTML = '<span class="spinner tiny"></span>Applying…';
       ui.dnsBadge.className = "badge pending";
@@ -499,6 +601,14 @@
       ui.dnsBadge.className = "badge" + (dns.profile !== "none" ? " active" : "");
     }
 
+    const actual = (dns.servers || []).filter(Boolean).join(" · ");
+    const source = dns.auto_dns ? "from DHCP" : "static";
+    ui.dnsEffective.textContent = actual
+      ? `Effective now: ${actual} · ${source}`
+      : "Effective now: no DNS servers reported";
+    ui.dnsEffective.classList.toggle("custom", dns.profile === "custom");
+    ui.dnsBadge.title = actual ? `Resolver: ${actual}` : "";
+
     ui.dnsHint.textContent =
       "Changes re-apply the connection, so expect a brief pause. " +
       "Administrator rights may be required.";
@@ -507,9 +617,13 @@
 
   function renderRouter(router) {
     const caps = router.capabilities || {};
+    const locked = !router.connected;
+    document.body.classList.toggle("router-locked", locked);
+    ui.authBanner.hidden = !locked;
+    ui.routerSignin.hidden = !locked;
     ui.routerState.textContent = router.connected
       ? `Connected to ${router.model || "router"} at ${router.host}.`
-      : "Not connected.";
+      : "Not connected. Sign in to read router data and manage device access.";
     ui.routerDisconnect.hidden = !router.connected;
     ui.routerTest.hidden = !router.connected;
     ui.routerConnect.textContent = router.connected ? "Reconnect" : "Connect";
@@ -519,9 +633,9 @@
     const note = $("#access-note");
     if (!router.connected) {
       note.innerHTML =
-        'Router control is off. Connect your router in <a href="#" id="open-settings-inline">Settings</a> to read its device list and manage access.';
+        'Local scan only. <a href="#" id="open-settings-inline">Sign in to your router</a> to read its device list and manage access.';
       const link = $("#open-settings-inline");
-      if (link) link.addEventListener("click", (event) => { event.preventDefault(); openDrawer(); });
+      if (link) link.addEventListener("click", (event) => { event.preventDefault(); openRouterSignIn(); });
     } else if (!canControl) {
       note.innerHTML =
         "Router access-control data could not be read, so the switches stay locked. " +
@@ -537,6 +651,214 @@
       const wifi = row.querySelector(".toggle-wifi input");
       if (internet) internet.disabled = !canControl;
       if (wifi) wifi.disabled = !canWifi || row.dataset.connection === "lan";
+    }
+  }
+
+  // ------------------------------------------------------------- WE account
+  function fmtGb(value) {
+    if (typeof value !== "number" || !isFinite(value)) return "—";
+    if (value >= 100) return `${Math.round(value)} GB`;
+    if (value >= 10) return `${value.toFixed(1)} GB`;
+    return `${value.toFixed(2)} GB`;
+  }
+
+  function fmtEgp(value) {
+    return typeof value === "number" && isFinite(value) ? `${value.toFixed(2)} EGP` : null;
+  }
+
+  function fmtDate(ms) {
+    if (!ms) return null;
+    try {
+      return new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function renderWe(we) {
+    state.we = we || null;
+    const configured = !!(we && we.configured);
+    if (ui.weSync) {
+      const label = configured ? "Refresh WE account" : "Link my.te.eg account";
+      ui.weSync.title = label;
+      ui.weSync.setAttribute("aria-label", label);
+    }
+    ui.weBar.hidden = true;
+
+    if (!configured) {
+      ui.weValue.textContent = "—";
+      ui.weMeta.textContent = "Not linked — press refresh to log in";
+      ui.weMeta.classList.remove("we-alert");
+      ui.weFootText.textContent = "";
+      ui.weFootText.title = "";
+      return;
+    }
+
+    const quota = we.quota || null;
+    const offer = we.offer || null;
+    const balance = we.balance || null;
+    const parts = [];
+
+    if (quota && typeof quota.remain === "number") {
+      const total = quota.total || 0;
+      const percent = total > 0 ? Math.max(0, Math.min(100, (quota.remain / total) * 100)) : 0;
+      ui.weValue.textContent = fmtGb(quota.remain);
+      ui.weBar.hidden = false;
+      ui.weBarFill.style.width = `${percent.toFixed(1)}%`;
+      ui.weBarFill.classList.toggle("warn", percent < 25 && percent >= 10);
+      ui.weBarFill.classList.toggle("critical", percent < 10);
+      const bits = [];
+      if (quota.offer) bits.push(quota.offer);
+      bits.push(`${fmtGb(quota.used)} of ${fmtGb(quota.total)} used`);
+      ui.weMeta.textContent = bits.join(" · ");
+    } else {
+      ui.weValue.textContent = "—";
+      ui.weMeta.textContent = offer && offer.name ? offer.name : "Linked — press refresh";
+    }
+
+    if (balance) {
+      const credit = fmtEgp(balance.credit_egp);
+      const egp = fmtEgp(balance.egp);
+      if (credit && balance.credit_egp > 0) parts.push(`Credit ${credit}`);
+      if (egp) parts.push(`Balance ${egp}`);
+    }
+    if (offer) {
+      const renew = fmtDate(offer.renew_ms);
+      if (renew) {
+        const days = typeof offer.days_left === "number" ? ` · in ${offer.days_left} day${offer.days_left === 1 ? "" : "s"}` : "";
+        parts.push(`Renews ${renew}${days}`);
+      }
+      if (offer.price_egp) parts.push(`${offer.price_egp} EGP/mo`);
+    }
+    ui.weFootText.textContent = parts.join("  ·  ");
+    ui.weFootText.title = we.checked_at
+      ? `Last checked ${new Date(we.checked_at * 1000).toLocaleString()}`
+      : "";
+    ui.weFootText.classList.toggle("we-alert", !!we.session_expired);
+
+    if (we.session_expired) {
+      ui.weMeta.textContent = "Session expired — click refresh to log in again";
+      ui.weMeta.classList.add("we-alert");
+    } else if ((we.errors || []).length) {
+      ui.weMeta.textContent = we.errors.join(" · ");
+      ui.weMeta.classList.add("we-alert");
+    } else {
+      ui.weMeta.classList.remove("we-alert");
+    }
+  }
+
+  async function refreshWe(silent = false) {
+    try {
+      const we = await api("/api/we/refresh", { method: "POST", body: {} });
+      renderWe(we);
+      if (!silent) {
+        if (we.session_expired) toast("The my.te.eg session expired.", "error", "Click refresh on the WE card to log in again.");
+        else if ((we.errors || []).length) toast("WE refresh had problems.", "error", we.errors[0]);
+        else toast("WE data updated.", "ok");
+      }
+      return we;
+    } catch (error) {
+      if (!silent) toast(error.message || "WE refresh failed.", "error", error.hint || "");
+      return null;
+    }
+  }
+
+  async function captureWe(silent = false) {
+    if (!silent) {
+      toast(
+        "Opening Chrome to log in and capture WE data?",
+        "info",
+        "Solve the captcha in the browser window if it appears.",
+      );
+    }
+    try {
+      const we = await api("/api/we/capture", { method: "POST", body: {} });
+      renderWe(we);
+      if (!silent) {
+        if (we.session_expired) toast("Capture did not refresh the session.", "error", "Solve the captcha in the Chrome window, then retry.");
+        else if ((we.errors || []).length) toast("Capture had problems.", "error", we.errors[0]);
+        else toast("WE data captured.", "ok");
+      }
+      return we;
+    } catch (error) {
+      if (!silent) toast(error.message || "Capture failed.", "error", error.hint || "");
+      return null;
+    }
+  }
+
+  async function syncWe(silent = false) {
+    if (!ui.weSync || ui.weSync.disabled) return null;
+    ui.weSync.disabled = true;
+    try {
+      if (state.we && state.we.configured) {
+        const we = await refreshWe(true);
+        if (we && !we.session_expired) {
+          if (!silent) {
+            if ((we.errors || []).length) toast("WE refresh had problems.", "error", we.errors[0]);
+            else toast("WE data updated.", "ok");
+          }
+          return we;
+        }
+        if (!we) {
+          if (!silent) toast("WE refresh failed.", "error");
+          return null;
+        }
+      }
+      return await captureWe(silent);
+    } finally {
+      ui.weSync.disabled = false;
+    }
+  }
+
+  async function loadWeCreds() {
+    try {
+      state.weCreds = await api("/api/we/credentials");
+    } catch (error) {
+      state.weCreds = { saved: false, username: null };
+    }
+    updateWeCredsStatus();
+  }
+
+  function updateWeCredsStatus() {
+    const el = ui.weCredsStatus;
+    if (!el) return;
+    const c = state.weCreds || { saved: false };
+    if (c.saved) {
+      el.textContent = `Saved for ${c.username}.`;
+      el.classList.add("ok");
+    } else {
+      el.textContent = "No credentials saved.";
+      el.classList.remove("ok");
+    }
+    if (ui.weUser && c.saved && !ui.weUser.value) ui.weUser.value = c.username || "";
+  }
+
+  async function saveWeCreds() {
+    const username = (ui.weUser && ui.weUser.value || "").trim();
+    const password = (ui.wePass && ui.wePass.value || "");
+    if (!username || !password) {
+      toast("Enter both username and password.", "error");
+      return;
+    }
+    try {
+      state.weCreds = await api("/api/we/credentials", { method: "POST", body: { username, password } });
+      if (ui.wePass) ui.wePass.value = "";
+      updateWeCredsStatus();
+      toast("Credentials saved (0600).", "ok");
+    } catch (error) {
+      toast(error.message || "Could not save credentials.", "error");
+    }
+  }
+
+  async function clearWeCreds() {
+    try {
+      state.weCreds = await api("/api/we/credentials/clear", { method: "POST", body: {} });
+      if (ui.weUser) ui.weUser.value = "";
+      if (ui.wePass) ui.wePass.value = "";
+      updateWeCredsStatus();
+      toast("Credentials forgotten.", "ok");
+    } catch (error) {
+      toast(error.message || "Could not clear credentials.", "error");
     }
   }
 
@@ -592,7 +914,11 @@
     const canWifi = !!router.connected && !!caps.wifi;
 
     const filter = state.filter.trim().toLowerCase();
+    const hiddenOffline = state.hideOffline
+      ? state.devices.filter((device) => !device.is_gateway && device.online === false).length
+      : 0;
     const filtered = state.devices.filter((device) => {
+      if (state.hideOffline && !device.is_gateway && device.online === false) return false;
       if (!filter) return true;
       return [device.label, device.name, device.vendor, device.ip, device.mac, device.type, device.ssid]
         .filter(Boolean)
@@ -607,15 +933,27 @@
     const online = state.devices.filter((d) => d.online).length;
     ui.ovDevicesCount.textContent = `${total} device${total === 1 ? "" : "s"} seen`;
     const subnet = payload.subnet ? ` · ${payload.subnet}` : "";
+    const hiddenNote = hiddenOffline ? ` · ${hiddenOffline} offline hidden` : "";
     ui.devicesSub.textContent =
-      `${online} online · ${total} seen · scanned ${timeAgo(payload.scanned_at)}${subnet}`;
+      `${online} online · ${total} seen${hiddenNote} · scanned ${timeAgo(payload.scanned_at)}${subnet}`;
 
     const showEmpty = visible.length === 0;
     ui.empty.hidden = !showEmpty;
-    ui.emptyText.textContent = total === 0
-      ? (payload.scanning ? "Scanning the network…" : "No devices found. Try scanning again.")
-      : "No devices match your filter.";
+    let emptyMessage;
+    if (total === 0) {
+      emptyMessage = payload.scanning
+        ? "Scanning the network…"
+        : "No devices found. Try scanning again.";
+    } else if (filter) {
+      emptyMessage = "No devices match your filter.";
+    } else if (state.hideOffline && hiddenOffline > 0) {
+      emptyMessage = "All offline devices are hidden. Click the eye icon to show them.";
+    } else {
+      emptyMessage = "No devices to show.";
+    }
+    ui.emptyText.textContent = emptyMessage;
 
+    updateHideOfflineButton();
     syncScene();
     refreshNodePanel();
   }
@@ -709,7 +1047,15 @@
           : (device.wifi_blocked ? "Wi-Fi blocked - click to allow" : "Wi-Fi allowed - click to block"))
     );
 
-    row.append(nameCell, addressCell, typeCell, statusCell, internetCell, wifiCell);
+    const controlCell = document.createElement("td");
+    controlCell.className = "center";
+    const controlDisabled = !!device.is_self;
+    const controlTitle = controlDisabled
+      ? "NetDash cannot control the computer it runs on"
+      : "Wake, power, or message this device";
+    controlCell.innerHTML = `<button class="btn ghost control-btn" type="button" ${controlDisabled ? "disabled" : ""} title="${escapeHtml(controlTitle)}">Control</button>`;
+
+    row.append(nameCell, addressCell, typeCell, statusCell, internetCell, wifiCell, controlCell);
 
     const internetInput = row.querySelector(".toggle-internet input");
     internetInput.addEventListener("change", () => setAccess(device, "internet", internetInput));
@@ -723,6 +1069,14 @@
           event.preventDefault();
           explainAccess(device);
         }
+      });
+    }
+    const controlBtn = controlCell.querySelector(".control-btn");
+    if (controlBtn && !controlDisabled) {
+      controlBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openControlDialog(device);
       });
     }
     return row;
@@ -897,6 +1251,7 @@
       devices: state.devices,
       router,
       network: snapshot.network || {},
+      signedOut: !router.connected,
       canControl: !!router.connected && !!caps.block,
       canWifi: !!router.connected && !!caps.wifi,
       hideOffline: !!state.hideOffline,
@@ -914,10 +1269,7 @@
     ui.sceneOnline.textContent = String(online);
     ui.sceneOffline.textContent = String(Math.max(0, total - online));
     ui.sceneBlocked.textContent = String(blocked);
-    const hiddenOffline = Math.max(0, total - online);
-    ui.sceneOffline.parentElement.title = state.hideOffline && hiddenOffline
-      ? `${hiddenOffline} offline device${hiddenOffline === 1 ? "" : "s"} hidden from the map`
-      : "";
+    updateHideOfflineButton();
 
     const router = (state.snapshot && state.snapshot.router) || {};
     ui.sceneRouterStat.classList.toggle("live", !!router.connected);
@@ -944,11 +1296,23 @@
 
   function updateHideOfflineButton() {
     const active = !!state.hideOffline;
-    ui.sceneHideOffline.setAttribute("aria-pressed", active ? "true" : "false");
-    ui.sceneHideOffline.title = active ? "Show offline devices" : "Hide offline devices";
-    ui.sceneHideOffline.setAttribute(
-      "aria-label", active ? "Show offline devices" : "Hide offline devices",
-    );
+    const action = active ? "Show offline devices" : "Hide offline devices";
+    const hiddenOffline = state.devices.filter(
+      (device) => !device.is_gateway && device.online === false,
+    ).length;
+    for (const button of [ui.sceneHideOffline, ui.devicesHideOffline]) {
+      if (!button) continue;
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+      button.title = action;
+      button.setAttribute("aria-label", action);
+    }
+    if (ui.sceneOfflineStat) {
+      ui.sceneOfflineStat.setAttribute("aria-pressed", active ? "true" : "false");
+      ui.sceneOfflineStat.setAttribute("aria-label", action);
+      ui.sceneOfflineStat.title = active && hiddenOffline
+        ? `${hiddenOffline} offline device${hiddenOffline === 1 ? "" : "s"} hidden — click to show`
+        : action;
+    }
   }
 
   function updateSceneLayout() {
@@ -990,10 +1354,15 @@
     } catch (error) {
       /* private mode: remembering the filter is optional */
     }
-    syncScene();
     if (state.hideOffline && state.panelKey) {
       const device = panelDevice(state.panelKey);
       if (device && !device.is_gateway && device.online === false) closeNodePanel();
+    }
+    if (state.lastPayload) {
+      renderDevices(state.lastPayload);
+    } else {
+      syncScene();
+      refreshNodePanel();
     }
   }
 
@@ -1389,6 +1758,7 @@
       <div class="node-buttons">
         <button class="btn" type="button" data-act="focus">Center in view</button>
         ${device.mac ? '<button class="btn ghost" type="button" data-act="rename">Rename</button>' : ""}
+        ${!device.is_self ? '<button class="btn ghost" type="button" data-act="control">Control</button>' : ""}
         ${adminLink}
       </div>
       <dl class="node-facts">${facts.join("")}</dl>
@@ -1409,6 +1779,10 @@
     const renameButton = ui.nodePanel.querySelector('[data-act="rename"]');
     if (renameButton) {
       renameButton.addEventListener("click", () => startPanelRename(device, key));
+    }
+    const controlButton = ui.nodePanel.querySelector('[data-act="control"]');
+    if (controlButton) {
+      controlButton.addEventListener("click", () => openControlDialog(device));
     }
     const typeSelect = ui.nodePanel.querySelector(".type-select");
     if (typeSelect) {
@@ -1615,6 +1989,12 @@
       state.pendingProfile = "";
       renderDns(dns);
       toast(error.message || "Could not change DNS.", "error", error.hint || "");
+      // Show what the resolver actually reports, even when the change failed.
+      try {
+        await refreshState();
+      } catch (refreshError) {
+        /* the toast already explains the failure */
+      }
       return;
     }
     state.dnsPending = false;
@@ -1720,19 +2100,29 @@
   function setScanning(active) {
     ui.scanBtn.disabled = active;
     ui.scanLabel.textContent = active ? "Scanning…" : "Scan now";
+    if (active) {
+      ui.devicesSub.textContent = "Scanning the local network…";
+      if (!ui.rows.children.length) {
+        ui.empty.hidden = false;
+        ui.emptyText.textContent = "Scanning the network…";
+      }
+    }
   }
 
   async function doScan() {
     if (state.busy) return;
     state.busy = true;
     setScanning(true);
-    ui.devicesSub.textContent = "Scanning the local network…";
     try {
       const payload = await api("/api/devices/scan", { method: "POST", body: {} });
       renderDevices(payload);
       await refreshState();
       toast("Scan finished.", "ok");
     } catch (error) {
+      if (!state.devices.length) {
+        ui.empty.hidden = false;
+        ui.emptyText.textContent = "No devices found. Try scanning again.";
+      }
       toast(error.message || "Scan failed.", "error", error.hint || "");
     } finally {
       state.busy = false;
@@ -1753,6 +2143,19 @@
     ui.drawer.classList.add("open");
     ui.drawerBackdrop.classList.add("open");
     loadSettings();
+  }
+
+  function openRouterSignIn() {
+    openDrawer();
+    const reveal = () => {
+      ui.routerPass.scrollIntoView({
+        block: "center",
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
+      ui.routerPass.focus({ preventScroll: true });
+    };
+    if (prefersReducedMotion()) reveal();
+    else requestAnimationFrame(() => setTimeout(reveal, 60));
   }
 
   function closeDrawer() {
@@ -1872,6 +2275,43 @@
     }
   }
 
+  // --------------------------------------------------------------- PWA / mount
+  let deferredInstallPrompt = null;
+
+  function setupPwa() {
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {
+          /* PWA support is optional; the dashboard works without it. */
+        });
+      });
+    }
+    window.addEventListener("beforeinstallprompt", (event) => {
+      event.preventDefault();
+      deferredInstallPrompt = event;
+      if (ui.installBtn) ui.installBtn.hidden = false;
+    });
+    window.addEventListener("appinstalled", () => {
+      deferredInstallPrompt = null;
+      if (ui.installBtn) ui.installBtn.hidden = true;
+      toast("NetDash installed.", "ok");
+    });
+    if (ui.installBtn) {
+      ui.installBtn.addEventListener("click", async () => {
+        if (!deferredInstallPrompt) return;
+        const promptEvent = deferredInstallPrompt;
+        deferredInstallPrompt = null;
+        ui.installBtn.hidden = true;
+        promptEvent.prompt();
+        try {
+          await promptEvent.userChoice;
+        } catch (error) {
+          /* the user dismissed the install prompt */
+        }
+      });
+    }
+  }
+
   // -------------------------------------------------------------------- boot
   function scheduleRefresh() {
     if (state.timer) clearTimeout(state.timer);
@@ -1934,6 +2374,15 @@
     }
     scheduleRefresh();
     pollSpeedOnce();
+    setInterval(() => { refreshWe(true); }, 30 * 60 * 1000);
+
+    try {
+      renderWe(await api("/api/we"));
+    } catch (error) {
+      /* the card simply stays in its "not linked" state */
+    }
+    loadWeCreds();
+    loadControlCapabilities();
   }
 
   $("#refresh-btn").addEventListener("click", async () => {
@@ -1947,7 +2396,13 @@
   });
   $("#scan-btn").addEventListener("click", doScan);
   ui.speedtest.addEventListener("click", runSpeedTest);
+  if (ui.weSync) ui.weSync.addEventListener("click", () => syncWe());
+  ui.weSaveCreds.addEventListener("click", saveWeCreds);
+  ui.weClearCreds.addEventListener("click", clearWeCreds);
   $("#settings-btn").addEventListener("click", openDrawer);
+  for (const button of document.querySelectorAll("[data-router-signin]")) {
+    button.addEventListener("click", openRouterSignIn);
+  }
   $("#drawer-close").addEventListener("click", closeDrawer);
   ui.drawerBackdrop.addEventListener("click", closeDrawer);
   ui.routerConnect.addEventListener("click", connectRouter);
@@ -1991,6 +2446,8 @@
     ui.sceneRotate.title = next ? "Stop auto rotation" : "Start auto rotation";
   });
   ui.sceneHideOffline.addEventListener("click", toggleHideOffline);
+  if (ui.devicesHideOffline) ui.devicesHideOffline.addEventListener("click", toggleHideOffline);
+  if (ui.sceneOfflineStat) ui.sceneOfflineStat.addEventListener("click", toggleHideOffline);
   for (const button of ui.sceneLayoutButtons) {
     button.addEventListener("click", () => setSceneLayout(button.dataset.sceneLayout));
   }
@@ -2037,6 +2494,7 @@
     }
     if (event.key !== "Escape") return;
     if (isSceneFullscreen()) return;
+    if (ui.controlDialog.open) return;
     if (!ui.drawer.hidden) {
       closeDrawer();
     } else if (!ui.nodePanel.hidden && !state.panelEditing) {
@@ -2044,5 +2502,58 @@
     }
   });
 
+  ui.controlClose.addEventListener("click", () => ui.controlDialog.close());
+  ui.controlWake.addEventListener("click", () => runControlAction(ui.controlWake, (device) =>
+    api("/api/control/wake", { method: "POST", body: { mac: device.mac, host: device.ip || "" } })
+  ));
+  ui.controlShutdown.addEventListener("click", async () => {
+    const device = state.controlTarget;
+    if (!device) return;
+    const delay = Number(ui.controlDelay.value || 60);
+    const ok = await confirmDialog(
+      `Shut down ${device.label || device.name || device.ip}?`,
+      `This asks ${device.ip || "the target"} to shut down in ${delay} seconds using Windows remote shutdown. Anything unsaved on that machine may be lost.`,
+      "Remote shutdown only works when the target accepts it and recognizes an administrator account.",
+      "Shut down"
+    );
+    if (!ok) return;
+    runControlAction(ui.controlShutdown, (target) => api("/api/control/power", {
+      method: "POST",
+      body: {
+        action: "shutdown", mac: target.mac || "", host: target.ip || "", delay,
+        username: ui.controlUser.value.trim(), password: ui.controlPass.value,
+      },
+    }));
+  });
+  ui.controlRestart.addEventListener("click", async () => {
+    const device = state.controlTarget;
+    if (!device) return;
+    const delay = Number(ui.controlDelay.value || 60);
+    const ok = await confirmDialog(
+      `Restart ${device.label || device.name || device.ip}?`,
+      `This asks ${device.ip || "the target"} to restart in ${delay} seconds.`,
+      "Remote restart only works when the target accepts it and recognizes an administrator account.",
+      "Restart"
+    );
+    if (!ok) return;
+    runControlAction(ui.controlRestart, (target) => api("/api/control/power", {
+      method: "POST",
+      body: {
+        action: "restart", mac: target.mac || "", host: target.ip || "", delay,
+        username: ui.controlUser.value.trim(), password: ui.controlPass.value,
+      },
+    }));
+  });
+  ui.controlCancel.addEventListener("click", () => runControlAction(ui.controlCancel, (device) =>
+    api("/api/control/power", { method: "POST", body: { action: "cancel", mac: device.mac || "", host: device.ip || "" } })
+  ));
+  ui.controlSendMessage.addEventListener("click", () => runControlAction(ui.controlSendMessage, (device) =>
+    api("/api/control/message", {
+      method: "POST",
+      body: { mac: device.mac || "", host: device.ip || "", message: ui.controlMessage.value, seconds: 60 },
+    })
+  ));
+
+  setupPwa();
   boot();
 })();

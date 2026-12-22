@@ -325,6 +325,12 @@ class ZteRouter(RouterAdapter):
             "Wi-Fi blocking is unavailable. Internet blocking works."
         )
 
+        if self.model and "F670" not in self.model.upper():
+            notes.append(
+                f"{self.model} is a ZTE model that has not been verified with NetDash; "
+                "if the access switches stay locked, run the router diagnostics."
+            )
+
         caps.notes = notes
         self.caps = caps
 
